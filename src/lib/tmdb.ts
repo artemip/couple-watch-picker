@@ -16,6 +16,25 @@ async function get<T>(path: string, params?: Record<string, string>): Promise<T>
   return res.json() as T;
 }
 
+interface TmdbVideo {
+  key: string;
+  site: string;
+  type: string;
+  official: boolean;
+  published_at?: string;
+}
+
+export async function getTrailerKey(type: "movie" | "tv", id: number): Promise<string | null> {
+  const data = await get<{ results: TmdbVideo[] }>(`/${type}/${id}/videos`);
+  const youtube = data.results.filter((v) => v.site === "YouTube");
+  if (youtube.length === 0) return null;
+  const trailers = youtube.filter((v) => v.type === "Trailer");
+  const teasers = youtube.filter((v) => v.type === "Teaser");
+  const pool = trailers.length > 0 ? trailers : teasers.length > 0 ? teasers : youtube;
+  const official = pool.find((v) => v.official);
+  return (official ?? pool[0]).key;
+}
+
 export interface TmdbMovie {
   id: number;
   title: string;

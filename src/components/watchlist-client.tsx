@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import { SearchModal } from "@/components/search-modal";
 import { POSTER_BASE } from "@/lib/tmdb";
+import { useTrailer } from "@/lib/use-trailer";
 import { useUser } from "@/components/providers";
 import type { WatchlistEntryWithTitle, TitleData, RatingScore } from "@/lib/types";
 
@@ -270,6 +271,10 @@ function TitleDetail({
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const { title } = entry;
+  const { openTrailer, trailerLoading, trailerError } = useTrailer({
+    tmdbId: title.tmdbId,
+    type: title.type,
+  });
 
   async function logWatched() {
     setSaving(true);
@@ -385,6 +390,17 @@ function TitleDetail({
         {/* Actions */}
         {!showRating && (
           <div className="px-5 pb-5 pt-0 space-y-2 shrink-0">
+            <button
+              type="button"
+              onClick={openTrailer}
+              disabled={trailerLoading}
+              className="w-full rounded-[50px] border border-white/10 bg-white/5 py-3 text-sm font-semibold text-zinc-200 transition-colors hover:bg-white/10 disabled:cursor-wait disabled:text-zinc-600 cursor-pointer"
+            >
+              {trailerLoading ? "Finding trailer..." : "Watch trailer ↗"}
+            </button>
+            {trailerError && (
+              <p className="text-center text-xs text-red-400" role="status">{trailerError}</p>
+            )}
             <button
               onClick={() => setShowRating(true)}
               className="w-full rounded-[50px] a-bg py-3 text-sm font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] cursor-pointer"

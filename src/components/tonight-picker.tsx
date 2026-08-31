@@ -4,6 +4,7 @@ import { useState } from "react";
 import Image from "next/image";
 import type { TonightContext, Recommendation, RecommendSlot, EnergyLevel, MediaType, WatchWith } from "@/lib/types";
 import { POSTER_BASE } from "@/lib/tmdb";
+import { useTrailer } from "@/lib/use-trailer";
 import { useUser } from "@/components/providers";
 
 const MOODS = ["Comedy", "Drama", "Thriller", "Horror", "Action", "Sci-Fi", "Romance", "Documentary", "Animation"];
@@ -230,6 +231,10 @@ function RecommendCard({ pick, colors, accent, onAction, onAlreadyWatched, onDis
 }) {
   const meta = SLOT_META[pick.slot];
   const isDiscovery = pick.titleId.startsWith("discovery-");
+  const { openTrailer, trailerLoading, trailerError } = useTrailer({
+    tmdbId: pick.title.tmdbId,
+    type: pick.title.type,
+  });
 
   const slotColor =
     meta.colorKey === "artem" ? colors.artem :
@@ -283,6 +288,19 @@ function RecommendCard({ pick, colors, accent, onAction, onAlreadyWatched, onDis
             {pick.providers.length > 0 && <span className="text-zinc-600 ml-auto truncate">{pick.providers.slice(0, 2).join(" · ")}</span>}
           </div>
         </div>
+      </div>
+      <div className="border-t border-white/6 px-4 py-3">
+        <button
+          type="button"
+          onClick={openTrailer}
+          disabled={trailerLoading}
+          className="text-[13px] font-medium text-zinc-300 transition-colors hover:text-zinc-50 disabled:cursor-wait disabled:text-zinc-600 cursor-pointer"
+        >
+          {trailerLoading ? "Finding trailer..." : "Watch trailer ↗"}
+        </button>
+        {trailerError && (
+          <p className="mt-1 text-xs text-red-400" role="status">{trailerError}</p>
+        )}
       </div>
       <div className="flex border-t border-white/6 divide-x divide-white/6">
         {isDiscovery ? (
