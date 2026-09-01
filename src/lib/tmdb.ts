@@ -44,12 +44,14 @@ export interface TmdbMovie {
   genres?: { id: number; name: string }[];
   runtime?: number;
   popularity: number;
+  vote_average: number;
+  vote_count: number;
   credits?: {
     cast: { name: string; order: number }[];
     crew: { name: string; job: string }[];
   };
   "watch/providers"?: {
-    results: Record<string, { flatrate?: { provider_name: string }[] }>;
+    results: Record<string, { link?: string; flatrate?: { provider_name: string }[] }>;
   };
 }
 
@@ -59,15 +61,18 @@ export interface TmdbTv {
   first_air_date: string;
   overview: string;
   poster_path: string | null;
+  created_by?: { name: string }[];
   genres?: { id: number; name: string }[];
   episode_run_time?: number[];
   popularity: number;
+  vote_average: number;
+  vote_count: number;
   credits?: {
     cast: { name: string; order: number }[];
     crew: { name: string; job: string }[];
   };
   "watch/providers"?: {
-    results: Record<string, { flatrate?: { provider_name: string }[] }>;
+    results: Record<string, { link?: string; flatrate?: { provider_name: string }[] }>;
   };
 }
 
@@ -120,6 +125,8 @@ export function normalizeMovie(m: TmdbMovie) {
 }
 
 export function normalizeTv(t: TmdbTv) {
+  const creators = t.created_by?.map((person) => person.name) ?? [];
+
   return {
     tmdbId: t.id,
     type: "tv" as const,
@@ -130,7 +137,9 @@ export function normalizeTv(t: TmdbTv) {
     runtime: t.episode_run_time?.[0] ?? null,
     summary: t.overview,
     cast: t.credits?.cast.slice(0, 10).map((c) => c.name) ?? [],
-    directors: t.credits?.crew.filter((c) => c.job === "Executive Producer").map((c) => c.name) ?? [],
+    directors: creators.length > 0
+      ? creators
+      : t.credits?.crew.filter((c) => c.job === "Executive Producer").map((c) => c.name) ?? [],
     popularity: t.popularity,
   };
 }
@@ -141,4 +150,11 @@ export function watchProviders(
 ): string[] {
   const regionData = data["watch/providers"]?.results?.[region];
   return regionData?.flatrate?.map((p) => p.provider_name) ?? [];
+}
+
+export function watchProviderLink(
+  data: TmdbMovie | TmdbTv,
+  region = "US"
+): string | null {
+  return data["watch/providers"]?.results?.[region]?.link ?? null;
 }

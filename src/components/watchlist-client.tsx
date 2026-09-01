@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import { SearchModal } from "@/components/search-modal";
+import { TitleDetailDialog } from "@/components/title-detail";
 import { POSTER_BASE } from "@/lib/tmdb";
-import { useTrailer } from "@/lib/use-trailer";
 import { useUser } from "@/components/providers";
 import type { WatchlistEntryWithTitle, TitleData, RatingScore } from "@/lib/types";
 
@@ -271,10 +271,6 @@ function TitleDetail({
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const { title } = entry;
-  const { openTrailer, trailerLoading, trailerError } = useTrailer({
-    tmdbId: title.tmdbId,
-    type: title.type,
-  });
 
   async function logWatched() {
     setSaving(true);
@@ -294,147 +290,79 @@ function TitleDetail({
     onLoggedWatch();
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-lg mx-0 sm:mx-4 rounded-t-[24px] sm:rounded-[24px] border border-white/10 bg-zinc-900 overflow-hidden max-h-[90vh] flex flex-col">
-        {/* Header with close */}
-        <div className="flex items-center justify-between px-5 pt-5 pb-0 shrink-0">
-          <button onClick={onClose} className="text-zinc-500 hover:text-zinc-300 p-1 -ml-1 cursor-pointer">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
+  const ratingContent = showRating ? (
+    <section className="space-y-3 border-t border-white/10 pt-5">
+      <h3 className="text-xs font-medium text-zinc-500">Rate it</h3>
+      <RatingRow person="Artem" color={colors.artem} score={artemScore} onScore={setArtemScore} />
+      <RatingRow person="Alexa" color={colors.alexa} score={alexaScore} onScore={setAlexaScore} />
+      <textarea
+        placeholder="Quick notes (optional)"
+        value={notes}
+        onChange={(e) => setNotes(e.target.value)}
+        rows={2}
+        className="w-full resize-none rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:a-border-50"
+      />
+      <button
+        type="button"
+        onClick={logWatched}
+        disabled={saving}
+        className="w-full cursor-pointer rounded-full a-bg py-3 text-sm font-semibold text-black hover:opacity-90 disabled:opacity-40"
+      >
+        {saving ? "Saving..." : "Save to history"}
+      </button>
+    </section>
+  ) : undefined;
+
+  const actions = !showRating ? (
+    <>
+      <button
+        type="button"
+        onClick={() => setShowRating(true)}
+        className="w-full cursor-pointer rounded-full a-bg py-3 text-sm font-semibold text-black hover:opacity-90"
+      >
+        Log watched
+      </button>
+      <div className="flex gap-2">
+        {entry.status !== "active" ? (
+          <button
+            type="button"
+            onClick={() => onStatusChange(entry.id, "active")}
+            className="flex-1 cursor-pointer rounded-full border border-white/10 bg-white/5 py-2.5 text-xs font-medium text-zinc-300 hover:bg-white/10"
+          >
+            Move to watchlist
           </button>
-        </div>
-
-        {/* Scrollable content */}
-        <div className="overflow-y-auto flex-1 px-5 pb-5 pt-3 space-y-4">
-          {/* Poster + basic info */}
-          <div className="flex gap-4">
-            <div className="shrink-0 w-28 h-[168px] rounded-[8px] overflow-hidden bg-zinc-800">
-              {title.posterPath ? (
-                <Image
-                  src={`${POSTER_BASE}${title.posterPath}`}
-                  alt={title.title}
-                  width={112}
-                  height={168}
-                  className="object-cover w-full h-full"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">No poster</div>
-              )}
-            </div>
-            <div className="flex-1 min-w-0 space-y-2">
-              <div>
-                <h2 className="text-lg font-semibold leading-tight">
-                  {title.title}
-                  {title.year && (
-                    <span className="font-normal text-zinc-500 text-sm ml-1.5">{title.year}</span>
-                  )}
-                </h2>
-                {title.directors.length > 0 && (
-                  <p className="text-xs text-zinc-500 mt-0.5">{title.directors.join(", ")}</p>
-                )}
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                {title.genres.slice(0, 3).map((g) => (
-                  <span key={g} className="rounded-full bg-white/5 px-2.5 py-0.5 text-[10px] text-zinc-400">
-                    {g}
-                  </span>
-                ))}
-              </div>
-              <div className="flex items-center gap-3 text-xs text-zinc-500">
-                {title.runtime && <span>{title.runtime} min</span>}
-                <span className="capitalize">{title.type}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Summary */}
-          {title.summary && (
-            <p className="text-[13px] text-zinc-400 leading-relaxed">{title.summary}</p>
-          )}
-
-          {/* Cast */}
-          {title.cast.length > 0 && (
-            <div>
-              <p className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest mb-1">Cast</p>
-              <p className="text-xs text-zinc-400">{title.cast.slice(0, 6).join(", ")}</p>
-            </div>
-          )}
-
-          {/* Log watched section */}
-          {showRating && (
-            <div className="space-y-3 pt-2 border-t border-white/6">
-              <p className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Rate it</p>
-              <RatingRow person="Artem" color={colors.artem} score={artemScore} onScore={setArtemScore} />
-              <RatingRow person="Alexa" color={colors.alexa} score={alexaScore} onScore={setAlexaScore} />
-              <textarea
-                placeholder="Quick notes (optional)"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                rows={2}
-                className="w-full rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 resize-none"
-              />
-              <button
-                onClick={logWatched}
-                disabled={saving}
-                className="w-full rounded-[50px] a-bg py-3 text-sm font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-40 cursor-pointer"
-              >
-                {saving ? "Saving..." : "Save to history"}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Actions */}
-        {!showRating && (
-          <div className="px-5 pb-5 pt-0 space-y-2 shrink-0">
-            <button
-              type="button"
-              onClick={openTrailer}
-              disabled={trailerLoading}
-              className="w-full rounded-[50px] border border-white/10 bg-white/5 py-3 text-sm font-semibold text-zinc-200 transition-colors hover:bg-white/10 disabled:cursor-wait disabled:text-zinc-600 cursor-pointer"
-            >
-              {trailerLoading ? "Finding trailer..." : "Watch trailer ↗"}
-            </button>
-            {trailerError && (
-              <p className="text-center text-xs text-red-400" role="status">{trailerError}</p>
-            )}
-            <button
-              onClick={() => setShowRating(true)}
-              className="w-full rounded-[50px] a-bg py-3 text-sm font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] cursor-pointer"
-            >
-              Log watched
-            </button>
-            <div className="flex gap-2">
-              {entry.status !== "active" && (
-                <button
-                  onClick={() => onStatusChange(entry.id, "active")}
-                  className="flex-1 rounded-[50px] border border-white/10 bg-white/5 py-2.5 text-xs font-medium text-zinc-300 hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  Move to watchlist
-                </button>
-              )}
-              {entry.status === "active" && (
-                <button
-                  onClick={() => onStatusChange(entry.id, "not_tonight")}
-                  className="flex-1 rounded-[50px] border border-white/10 bg-white/5 py-2.5 text-xs font-medium text-zinc-300 hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  Not tonight
-                </button>
-              )}
-              <button
-                onClick={() => onRemove(entry.id)}
-                className="flex-1 rounded-[50px] border border-red-500/20 bg-red-500/5 py-2.5 text-xs font-medium text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-              >
-                Remove
-              </button>
-            </div>
-          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onStatusChange(entry.id, "not_tonight")}
+            className="flex-1 cursor-pointer rounded-full border border-white/10 bg-white/5 py-2.5 text-xs font-medium text-zinc-300 hover:bg-white/10"
+          >
+            Not tonight
+          </button>
         )}
+        <button
+          type="button"
+          onClick={() => {
+            if (window.confirm(`Remove ${title.title} from the watchlist?`)) {
+              onRemove(entry.id);
+            }
+          }}
+          className="flex-1 cursor-pointer rounded-full border border-red-500/20 bg-red-500/5 py-2.5 text-xs font-medium text-red-400 hover:bg-red-500/10"
+        >
+          Remove
+        </button>
       </div>
-    </div>
+    </>
+  ) : undefined;
+
+  return (
+    <TitleDetailDialog
+      title={title}
+      onClose={onClose}
+      afterContent={ratingContent}
+      footer={actions}
+      showTrailer={!showRating}
+    />
   );
 }
 

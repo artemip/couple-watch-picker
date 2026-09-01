@@ -58,6 +58,9 @@ export interface Recommendation {
   alexaFit: "great" | "good" | "meh" | "risky";
   watchTogether: boolean;
   providers: string[];
+  watchUrl: string | null;
+  tmdbRating: number | null;
+  tmdbRatingCount: number;
 }
 
 export interface TonightContext {
@@ -68,3 +71,5 @@ export interface TonightContext {
   watchWith: WatchWith;
   veto: string;
 }
+
+export type RecommendationFailureReason = "too_long" | "wrong_mood" | "already_seen" | "unavailable";

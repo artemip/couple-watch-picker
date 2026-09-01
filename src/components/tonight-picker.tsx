@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import Image from "next/image";
-import type { TonightContext, Recommendation, RecommendSlot, EnergyLevel, MediaType, WatchWith } from "@/lib/types";
+import { TitleDetailDialog } from "@/components/title-detail";
+import type { TonightContext, Recommendation, RecommendationFailureReason, RecommendSlot, EnergyLevel, MediaType, WatchWith } from "@/lib/types";
 import { POSTER_BASE } from "@/lib/tmdb";
 import { useTrailer } from "@/lib/use-trailer";
 import { useUser } from "@/components/providers";
@@ -56,6 +57,13 @@ const SCORE_OPTIONS: { value: Score; emoji: string; label: string }[] = [
   { value: 2, emoji: "👍👍", label: "Loved" },
 ];
 
+const FAILURE_OPTIONS: { value: RecommendationFailureReason; label: string }[] = [
+  { value: "too_long", label: "Too long" },
+  { value: "wrong_mood", label: "Wrong mood" },
+  { value: "already_seen", label: "Already seen" },
+  { value: "unavailable", label: "Not available" },
+];
+
 function hexAlpha(hex: string, opacity: number) {
   const r = parseInt(hex.slice(1, 3), 16);
   const g = parseInt(hex.slice(3, 5), 16);
@@ -69,10 +77,13 @@ export function TonightPicker() {
   const { colors, accent } = useUser();
   const [ctx, setCtx] = useState<TonightContext>(defaultContext);
   const [picks, setPicks] = useState<Recommendation[] | null>(null);
+  const [rejectedPicks, setRejectedPicks] = useState<Recommendation[]>([]);
+  const [keptIds, setKeptIds] = useState<string[]>([]);
+  const [selectedPick, setSelectedPick] = useState<Recommendation | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [emptyWatchlist, setEmptyWatchlist] = useState(false);
   const [ratingModal, setRatingModal] = useState<Recommendation | null>(null);
+  const [detailPick, setDetailPick] = useState<Recommendation | null>(null);
 
   function toggleMood(m: string) {
     setCtx((c) => ({ ...c, moods: c.moods.includes(m) ? c.moods.filter((x) => x !== m) : [...c.moods, m] }));
@@ -81,40 +92,77 @@ export function TonightPicker() {
     setCtx((c) => ({ ...c, vibe: c.vibe.includes(v) ? c.vibe.filter((x) => x !== v) : [...c.vibe, v] }));
   }
 
-  async function findPicks() {
-    setLoading(true); setError(null); setPicks(null); setEmptyWatchlist(false);
+  async function findPicks(failureReason?: RecommendationFailureReason) {
+    const excludeTmdbIds = failureReason ? rejectedPicks.map((pick) => pick.title.tmdbId) : [];
+    if (!failureReason) {
+      setRejectedPicks([]);
+      setKeptIds([]);
+      setSelectedPick(null);
+    }
+    setLoading(true);
+    setError(null);
+    setPicks(null);
     try {
-      const res = await fetch("/api/recommend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ctx) });
+      const res = await fetch("/api/recommend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...ctx, failureReason, excludeTmdbIds }),
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Something went wrong");
-      if (data.emptyWatchlist) setEmptyWatchlist(true);
-      else setPicks(data.picks);
+      setPicks(data.picks);
+      if (failureReason) {
+        setRejectedPicks([]);
+        setKeptIds([]);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
+      setPicks(failureReason ? [] : null);
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleAction(titleId: string | undefined, action: "not_tonight" | "vetoed" | "skip") {
-    if (!titleId) return;
-    // Find the watchlist entry for this title
-    await fetch(`/api/watchlist/by-title/${titleId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: action }) });
-    if (picks) setPicks(picks.filter((p) => p.titleId !== titleId));
+  function rejectPick(pick: Recommendation) {
+    setRejectedPicks((current) => current.some((item) => item.title.tmdbId === pick.title.tmdbId)
+      ? current
+      : [...current, pick]);
+    setKeptIds((current) => current.filter((id) => id !== pick.titleId));
+    setPicks((current) => current?.filter((item) => item.titleId !== pick.titleId) ?? current);
+
+    if (!pick.titleId.startsWith("discovery-")) {
+      void fetch(`/api/watchlist/by-title/${pick.titleId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "not_tonight" }),
+      });
+    }
   }
 
-  function dismissPick(titleId: string) {
-    if (picks) setPicks(picks.filter((p) => p.titleId !== titleId));
+  function toggleKeep(pick: Recommendation) {
+    setKeptIds((current) => current.includes(pick.titleId)
+      ? current.filter((id) => id !== pick.titleId)
+      : [...current, pick.titleId]);
   }
+
+  function resetFlow() {
+    setPicks(null);
+    setRejectedPicks([]);
+    setKeptIds([]);
+    setSelectedPick(null);
+    setError(null);
+  }
+
+  const finalPick = selectedPick ?? (picks?.length === 1 ? picks[0] : null);
 
   return (
     <div className="mx-auto max-w-lg px-4 py-6 space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight" style={{ letterSpacing: "-0.03em" }}>Tonight</h1>
+        <h1 className="text-balance text-2xl font-semibold">Tonight</h1>
         <p className="text-sm text-zinc-400 mt-0.5">What are we watching?</p>
       </div>
 
-      <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-5 space-y-5">
+      {picks === null && !loading && !finalPick && <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-5 space-y-5">
         <div>
           <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Who's watching</span>
           <div className="mt-2 flex gap-2">
@@ -158,51 +206,92 @@ export function TonightPicker() {
           onChange={(e) => setCtx((c) => ({ ...c, veto: e.target.value }))}
           className="w-full rounded-[50px] border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 transition-colors"
         />
-      </div>
+      </div>}
 
-      <button
-        onClick={findPicks}
-        disabled={loading}
-        className="w-full rounded-[50px] a-bg py-3.5 text-[15px] font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-      >
-        {loading ? "Finding picks…" : "Find picks →"}
-      </button>
+      {picks === null && !loading && !finalPick && (
+        <button
+          onClick={() => findPicks()}
+          className="w-full rounded-full a-bg py-3.5 text-[15px] font-semibold text-black hover:opacity-90 cursor-pointer"
+        >
+          Find three picks
+        </button>
+      )}
 
       {error && <div className="rounded-[16px] border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400">{error}</div>}
 
-      {emptyWatchlist && (
-        <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-6 text-center space-y-2">
-          <p className="text-zinc-300 font-medium">Watchlist is empty</p>
-          <p className="text-sm text-zinc-500">Add some titles to your watchlist first — head to the Watchlist tab.</p>
-        </div>
-      )}
-
-      {picks && picks.length > 0 && (
+      {!finalPick && picks && picks.length > 0 && (
         <div className="space-y-4">
-          <h2 className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Picks for tonight</h2>
+          <div>
+            <p className="text-sm font-medium text-zinc-200">
+              {picks.length === 2 ? "Compare the final two" : "Three picks for tonight"}
+            </p>
+            <p className="mt-1 text-pretty text-sm text-zinc-500">
+              {picks.length === 2
+                ? "Choose one, or remove the title that fits less."
+                : "Watch a trailer first. Keep promising titles or remove one to narrow the choice."}
+            </p>
+          </div>
           {picks.map((pick) => (
             <RecommendCard
               key={pick.titleId}
               pick={pick}
               colors={colors}
               accent={accent}
-              onAction={handleAction}
+              comparing={picks.length === 2}
+              kept={keptIds.includes(pick.titleId)}
+              onKeep={() => toggleKeep(pick)}
+              onReject={() => rejectPick(pick)}
+              onChoose={() => setSelectedPick(pick)}
               onAlreadyWatched={() => setRatingModal(pick)}
-              onDismiss={dismissPick}
+              onOpenDetails={() => setDetailPick(pick)}
             />
           ))}
+          <button type="button" onClick={resetFlow} className="w-full py-2 text-sm text-zinc-500 hover:text-zinc-300 cursor-pointer">
+            Change tonight&apos;s preferences
+          </button>
         </div>
       )}
 
-      {picks && picks.length === 0 && (
-        <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-6 text-center">
-          <p className="text-sm text-zinc-400">No picks matched tonight's vibe. Try loosening the filters.</p>
+      {!loading && picks && picks.length === 0 && !finalPick && (
+        <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-6 space-y-4">
+          <div>
+            <h2 className="text-balance text-lg font-semibold text-zinc-100">What missed?</h2>
+            <p className="mt-1 text-pretty text-sm text-zinc-400">Choose the main reason. The next three picks will use it.</p>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {FAILURE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => findPicks(option.value)}
+                className="rounded-2xl border border-white/10 bg-white/5 px-3 py-3 text-sm font-medium text-zinc-200 hover:bg-white/10 cursor-pointer"
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={resetFlow} className="w-full py-2 text-sm text-zinc-500 hover:text-zinc-300 cursor-pointer">
+            Change preferences instead
+          </button>
         </div>
+      )}
+
+      {finalPick && (
+        <FinalChoice
+          pick={finalPick}
+          onOpenDetails={() => setDetailPick(finalPick)}
+          onReject={() => {
+            setSelectedPick(null);
+            rejectPick(finalPick);
+          }}
+          onStartOver={resetFlow}
+        />
       )}
 
       {loading && (
-        <div className="space-y-4">
-          {[...Array(5)].map((_, i) => <div key={i} className="rounded-[24px] border border-white/8 bg-zinc-900 h-52 animate-pulse" />)}
+        <div className="space-y-4" aria-label="Finding three recommendations">
+          <div className="h-5 w-40 animate-pulse rounded bg-white/5" />
+          {[...Array(3)].map((_, i) => <div key={i} className="h-64 animate-pulse rounded-[24px] border border-white/8 bg-zinc-900" />)}
         </div>
       )}
 
@@ -212,22 +301,33 @@ export function TonightPicker() {
           colors={colors}
           onClose={() => setRatingModal(null)}
           onSubmit={() => {
-            dismissPick(ratingModal.titleId);
+            rejectPick(ratingModal);
             setRatingModal(null);
           }}
+        />
+      )}
+
+      {detailPick && (
+        <TitleDetailDialog
+          title={detailPick.title}
+          onClose={() => setDetailPick(null)}
         />
       )}
     </div>
   );
 }
 
-function RecommendCard({ pick, colors, accent, onAction, onAlreadyWatched, onDismiss }: {
+function RecommendCard({ pick, colors, accent, comparing, kept, onKeep, onReject, onChoose, onAlreadyWatched, onOpenDetails }: {
   pick: Recommendation;
   colors: { artem: string; alexa: string };
   accent: string;
-  onAction: (titleId: string | undefined, action: "not_tonight" | "vetoed" | "skip") => void;
+  comparing: boolean;
+  kept: boolean;
+  onKeep: () => void;
+  onReject: () => void;
+  onChoose: () => void;
   onAlreadyWatched: () => void;
-  onDismiss: (titleId: string) => void;
+  onOpenDetails: () => void;
 }) {
   const meta = SLOT_META[pick.slot];
   const isDiscovery = pick.titleId.startsWith("discovery-");
@@ -242,34 +342,24 @@ function RecommendCard({ pick, colors, accent, onAction, onAlreadyWatched, onDis
     meta.colorKey === "accent" ? accent :
     meta.colorKey;
 
-  async function watchLater() {
-    await fetch(`/api/watchlist`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tmdbId: pick.title.tmdbId, type: pick.title.type }),
-    });
-    onDismiss(pick.titleId);
-  }
-
   return (
     <div
       className="rounded-[24px] border overflow-hidden"
-      style={{ borderColor: hexAlpha(slotColor, 0.2), backgroundColor: hexAlpha(slotColor, 0.06) }}
+      style={{ borderColor: hexAlpha(slotColor, kept ? 0.55 : 0.2), backgroundColor: hexAlpha(slotColor, kept ? 0.11 : 0.06) }}
     >
       <div className="flex gap-4 p-4">
-        {/* Larger poster */}
-        <div className="shrink-0 w-24 h-36 rounded-[8px] overflow-hidden bg-zinc-800">
+        <div className="h-36 w-24 shrink-0 overflow-hidden rounded-lg bg-zinc-800">
           {pick.title.posterPath
             ? <Image src={`${POSTER_BASE}${pick.title.posterPath}`} alt={pick.title.title} width={96} height={144} className="object-cover w-full h-full" />
             : <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">No poster</div>}
         </div>
         <div className="flex-1 min-w-0 space-y-2">
           <div>
-            <span className="text-[10px] font-semibold uppercase tracking-widest" style={{ color: slotColor }}>
+            <span className="text-[10px] font-semibold uppercase" style={{ color: slotColor }}>
               {meta.label}
-              {isDiscovery && <span className="ml-1.5 text-[9px] font-medium text-zinc-500 normal-case tracking-normal">· New find</span>}
+              {isDiscovery && <span className="ml-1.5 text-[9px] font-medium text-zinc-500 normal-case">· New find</span>}
             </span>
-            <h3 className="text-[15px] font-semibold text-zinc-50 leading-tight mt-0.5">
+            <h3 className="text-balance text-[15px] font-semibold text-zinc-50 leading-tight mt-0.5">
               {pick.title.title}
               {pick.title.year && <span className="font-normal text-zinc-500 ml-1.5 text-sm">{pick.title.year}</span>}
             </h3>
@@ -280,46 +370,117 @@ function RecommendCard({ pick, colors, accent, onAction, onAlreadyWatched, onDis
               {pick.title.runtime && <span className="text-[10px] text-zinc-600">{pick.title.runtime} min</span>}
             </div>
           )}
-          <p className="text-[13px] text-zinc-300 leading-relaxed">{pick.whyTonight}</p>
-          <p className="text-[13px] text-zinc-500 leading-relaxed">⚠ {pick.whyMiss}</p>
-          <div className="flex gap-3 text-[11px]">
-            <span><span className="text-zinc-500">Artem </span><span className={FIT_COLORS[pick.artemFit]}>{FIT_ICONS[pick.artemFit]}</span></span>
-            <span><span className="text-zinc-500">Alexa </span><span className={FIT_COLORS[pick.alexaFit]}>{FIT_ICONS[pick.alexaFit]}</span></span>
-            {pick.providers.length > 0 && <span className="text-zinc-600 ml-auto truncate">{pick.providers.slice(0, 2).join(" · ")}</span>}
-          </div>
+          <p className="text-pretty text-[12px] text-zinc-400">
+            {pick.providers.length > 0 ? pick.providers.slice(0, 2).join(" · ") : "Streaming source not found"}
+          </p>
         </div>
       </div>
-      <div className="border-t border-white/6 px-4 py-3">
+      <div className="space-y-3 border-t border-white/6 px-4 py-4">
         <button
           type="button"
           onClick={openTrailer}
           disabled={trailerLoading}
-          className="text-[13px] font-medium text-zinc-300 transition-colors hover:text-zinc-50 disabled:cursor-wait disabled:text-zinc-600 cursor-pointer"
+          className="w-full rounded-full a-bg py-3 text-sm font-semibold text-black hover:opacity-90 disabled:cursor-wait disabled:opacity-50 cursor-pointer"
         >
           {trailerLoading ? "Finding trailer..." : "Watch trailer ↗"}
         </button>
-        {trailerError && (
-          <p className="mt-1 text-xs text-red-400" role="status">{trailerError}</p>
-        )}
+        {trailerError && <p className="text-center text-xs text-red-400" role="status">{trailerError}</p>}
+
+        <div className="flex items-center justify-between gap-3 text-sm">
+          <p className="text-zinc-300 tabular-nums">
+            {pick.tmdbRating !== null
+              ? `${pick.tmdbRating.toFixed(1)} on TMDB · ${formatRatingCount(pick.tmdbRatingCount)} ratings`
+              : "No TMDB rating yet"}
+          </p>
+          <button type="button" onClick={onOpenDetails} className="shrink-0 text-zinc-500 hover:text-zinc-200 cursor-pointer">
+            Details
+          </button>
+        </div>
+
+        <details className="rounded-2xl bg-black/10 px-3 py-2.5">
+          <summary className="cursor-pointer text-sm font-medium text-zinc-300">Why it fits tonight</summary>
+          <div className="mt-2 space-y-2">
+            <p className="text-pretty text-[13px] leading-relaxed text-zinc-300">{pick.whyTonight}</p>
+            <p className="text-pretty text-[13px] leading-relaxed text-zinc-500">Watch out: {pick.whyMiss}</p>
+            <div className="flex gap-3 text-[11px]">
+              <span><span className="text-zinc-500">Artem </span><span className={FIT_COLORS[pick.artemFit]}>{FIT_ICONS[pick.artemFit]}</span></span>
+              <span><span className="text-zinc-500">Alexa </span><span className={FIT_COLORS[pick.alexaFit]}>{FIT_ICONS[pick.alexaFit]}</span></span>
+            </div>
+          </div>
+        </details>
       </div>
       <div className="flex border-t border-white/6 divide-x divide-white/6">
-        {isDiscovery ? (
-          <>
-            <ActionBtn onClick={watchLater}>Save to watchlist</ActionBtn>
-            <ActionBtn onClick={onAlreadyWatched}>Already watched</ActionBtn>
-            <ActionBtn onClick={() => onDismiss(pick.titleId)}>Dismiss</ActionBtn>
-          </>
-        ) : (
-          <>
-            <ActionBtn onClick={watchLater}>Watch later</ActionBtn>
-            <ActionBtn onClick={onAlreadyWatched}>Already watched</ActionBtn>
-            <ActionBtn onClick={() => onAction(pick.titleId, "not_tonight")}>Not tonight</ActionBtn>
-            <ActionBtn onClick={() => onAction(pick.titleId, "vetoed")} className="text-red-500/80">Veto</ActionBtn>
-          </>
-        )}
+        <ActionBtn onClick={comparing ? onChoose : onKeep} className={kept ? "a-text" : "text-zinc-200"}>
+          {comparing ? "Choose this" : kept ? "Kept" : "Keep"}
+        </ActionBtn>
+        <ActionBtn onClick={onReject}>Not tonight</ActionBtn>
+        <ActionBtn onClick={onAlreadyWatched}>Already watched</ActionBtn>
       </div>
     </div>
   );
+}
+
+function FinalChoice({ pick, onOpenDetails, onReject, onStartOver }: {
+  pick: Recommendation;
+  onOpenDetails: () => void;
+  onReject: () => void;
+  onStartOver: () => void;
+}) {
+  const { openTrailer, trailerLoading, trailerError } = useTrailer({ tmdbId: pick.title.tmdbId, type: pick.title.type });
+  const [saved, setSaved] = useState(false);
+
+  async function saveToWatchlist() {
+    await fetch("/api/watchlist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tmdbId: pick.title.tmdbId, type: pick.title.type }),
+    });
+    setSaved(true);
+  }
+
+  return (
+    <section className="overflow-hidden rounded-[24px] border border-white/10 bg-zinc-900">
+      <div className="p-5 text-center">
+        <p className="text-sm font-medium a-text">Tonight&apos;s choice</p>
+        <h2 className="mt-1 text-balance text-2xl font-semibold text-zinc-50">{pick.title.title}</h2>
+        <p className="mt-2 text-sm text-zinc-400 tabular-nums">
+          {[pick.title.year, pick.title.runtime ? `${pick.title.runtime} min` : null, pick.providers[0]].filter(Boolean).join(" · ")}
+        </p>
+      </div>
+      {pick.title.posterPath && (
+        <div className="mx-auto h-60 w-40 overflow-hidden rounded-xl bg-zinc-800">
+          <Image src={`${POSTER_BASE}${pick.title.posterPath}`} alt={pick.title.title} width={160} height={240} className="h-full w-full object-cover" />
+        </div>
+      )}
+      <div className="space-y-3 p-5">
+        {pick.watchUrl ? (
+          <a href={pick.watchUrl} target="_blank" rel="noreferrer" className="block w-full rounded-full a-bg py-3.5 text-center text-sm font-semibold text-black hover:opacity-90">
+            Watch now ↗
+          </a>
+        ) : (
+          <p className="rounded-2xl bg-white/5 px-4 py-3 text-center text-sm text-zinc-400">No streaming link found.</p>
+        )}
+        <button type="button" onClick={openTrailer} disabled={trailerLoading} className="w-full rounded-full border border-white/10 py-3 text-sm font-medium text-zinc-200 hover:bg-white/5 disabled:opacity-50 cursor-pointer">
+          {trailerLoading ? "Finding trailer..." : "Watch trailer ↗"}
+        </button>
+        {trailerError && <p className="text-center text-xs text-red-400" role="status">{trailerError}</p>}
+        <div className="flex flex-wrap justify-center gap-x-5 gap-y-3 pt-1 text-sm">
+          <button type="button" onClick={onOpenDetails} className="text-zinc-400 hover:text-zinc-200 cursor-pointer">Details</button>
+          {pick.titleId.startsWith("discovery-") && (
+            <button type="button" onClick={saveToWatchlist} disabled={saved} className="text-zinc-400 hover:text-zinc-200 disabled:text-emerald-400 cursor-pointer">
+              {saved ? "Saved" : "Save to watchlist"}
+            </button>
+          )}
+          <button type="button" onClick={onReject} className="text-zinc-400 hover:text-zinc-200 cursor-pointer">Not tonight</button>
+          <button type="button" onClick={onStartOver} className="text-zinc-400 hover:text-zinc-200 cursor-pointer">Start over</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function formatRatingCount(count: number) {
+  return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(count);
 }
 
 function RatingModal({ pick, colors, onClose, onSubmit }: {
