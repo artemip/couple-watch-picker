@@ -4,10 +4,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import Image from "next/image";
 import { POSTER_BASE } from "@/lib/tmdb";
 import { useTrailer } from "@/lib/use-trailer";
-import type { TitleData } from "@/lib/types";
+import { PROVIDER_KIND_LABEL, type ProviderKind, type TitleData } from "@/lib/types";
 
 interface CurrentDetails extends TitleData {
   providers: string[];
+  providerKind: ProviderKind | null;
+  watchUrl: string | null;
 }
 
 interface DetailsResponse {
@@ -34,6 +36,8 @@ export function TitleDetailDialog({
   const [details, setDetails] = useState<CurrentDetails>({
     ...title,
     providers: [],
+    providerKind: null,
+    watchUrl: null,
   });
   const [detailsLoading, setDetailsLoading] = useState(true);
   const [detailsError, setDetailsError] = useState<string | null>(null);
@@ -173,7 +177,9 @@ export function TitleDetailDialog({
             )}
 
             <section>
-              <h3 className="mb-2 text-xs font-medium text-zinc-500">Streaming in the US</h3>
+              <h3 className="mb-2 text-xs font-medium text-zinc-500">
+                {details.providerKind ? `${PROVIDER_KIND_LABEL[details.providerKind]} (US)` : "Where to watch (US)"}
+              </h3>
               {detailsLoading ? (
                 <div className="flex gap-2" aria-label="Loading streaming providers">
                   <div className="h-7 w-20 animate-pulse rounded-full bg-white/5" />
@@ -188,7 +194,12 @@ export function TitleDetailDialog({
                   ))}
                 </div>
               ) : (
-                <p className="text-sm text-zinc-500">No streaming provider found.</p>
+                <p className="text-sm text-zinc-500">Not available to stream, rent, or buy in the US right now.</p>
+              )}
+              {!detailsLoading && details.watchUrl && (
+                <a href={details.watchUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-zinc-400 underline underline-offset-2 hover:text-zinc-200">
+                  All options and links ↗
+                </a>
               )}
               {detailsError && <p className="mt-2 text-xs text-red-400" role="status">{detailsError}</p>}
             </section>

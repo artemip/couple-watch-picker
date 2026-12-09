@@ -58,10 +58,27 @@ export interface Recommendation {
   alexaFit: "great" | "good" | "meh" | "risky";
   watchTogether: boolean;
   providers: string[];
+  providerKind: ProviderKind | null;
   watchUrl: string | null;
+  trailerKey: string | null;
   tmdbRating: number | null;
   tmdbRatingCount: number;
 }
+
+export type ProviderKind = "stream" | "free" | "rent" | "buy";
+
+export const PROVIDER_KIND_LABEL: Record<ProviderKind, string> = {
+  stream: "Streaming on",
+  free: "Free on",
+  rent: "Rent on",
+  buy: "Buy on",
+};
+
+/** Events streamed by POST /api/recommend as newline-delimited JSON. */
+export type RecommendEvent =
+  | { type: "pick"; pick: Recommendation }
+  | { type: "done"; count: number }
+  | { type: "error"; error: string };
 
 export interface TonightContext {
   energy: EnergyLevel | null;

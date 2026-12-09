@@ -3,7 +3,8 @@
 import { useState } from "react";
 import Image from "next/image";
 import { TitleDetailDialog } from "@/components/title-detail";
-import type { TonightContext, Recommendation, RecommendationFailureReason, RecommendSlot, EnergyLevel, MediaType, WatchWith } from "@/lib/types";
+import { PROVIDER_KIND_LABEL } from "@/lib/types";
+import type { TonightContext, Recommendation, RecommendationFailureReason, RecommendEvent, RecommendSlot, EnergyLevel, MediaType, WatchWith } from "@/lib/types";
 import { POSTER_BASE } from "@/lib/tmdb";
 import { useTrailer } from "@/lib/use-trailer";
 import { useUser } from "@/components/providers";
@@ -71,13 +72,45 @@ function hexAlpha(hex: string, opacity: number) {
   return `rgba(${r},${g},${b},${opacity})`;
 }
 
+// Titles suggested on this device recently, so each night brings fresh options.
+const RECENT_KEY = "cwp:recent-picks";
+const RECENT_MAX = 40;
+const RECENT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+interface RecentPick { id: number; title: string; at: number }
+
+function readRecent(): RecentPick[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as RecentPick[];
+    const cutoff = Date.now() - RECENT_TTL_MS;
+    return raw.filter((r) => Number.isInteger(r.id) && r.at > cutoff);
+  } catch {
+    return [];
+  }
+}
+
+function rememberPick(tmdbId: number, title: string) {
+  try {
+    const next = [{ id: tmdbId, title, at: Date.now() }, ...readRecent().filter((r) => r.id !== tmdbId)].slice(0, RECENT_MAX);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // Storage unavailable (private mode): suggestions just won't rotate.
+  }
+}
+
+function recentPayload() {
+  const recent = readRecent();
+  return { recentTmdbIds: recent.map((r) => r.id), recentTitles: recent.map((r) => r.title ?? "").filter(Boolean) };
+}
+
 const defaultContext: TonightContext = { energy: null, moods: [], mediaType: "any", vibe: [], watchWith: "together", veto: "" };
 
 export function TonightPicker() {
   const { colors, accent } = useUser();
   const [ctx, setCtx] = useState<TonightContext>(defaultContext);
   const [picks, setPicks] = useState<Recommendation[] | null>(null);
-  const [rejectedPicks, setRejectedPicks] = useState<Recommendation[]>([]);
+  // Titles turned down this session. Never sent again until "Start over"; nothing is saved to the watchlist.
+  const [sessionExcluded, setSessionExcluded] = useState<number[]>([]);
   const [keptIds, setKeptIds] = useState<string[]>([]);
   const [selectedPick, setSelectedPick] = useState<Recommendation | null>(null);
   const [loading, setLoading] = useState(false);
@@ -93,50 +126,63 @@ export function TonightPicker() {
   }
 
   async function findPicks(failureReason?: RecommendationFailureReason) {
-    const excludeTmdbIds = failureReason ? rejectedPicks.map((pick) => pick.title.tmdbId) : [];
+    const excludeTmdbIds = failureReason ? sessionExcluded : [];
     if (!failureReason) {
-      setRejectedPicks([]);
+      setSessionExcluded([]);
       setKeptIds([]);
       setSelectedPick(null);
     }
     setLoading(true);
     setError(null);
     setPicks(null);
+    let received = 0;
     try {
       const res = await fetch("/api/recommend", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...ctx, failureReason, excludeTmdbIds }),
+        body: JSON.stringify({ ...ctx, failureReason, excludeTmdbIds, ...recentPayload() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Something went wrong");
-      setPicks(data.picks);
-      if (failureReason) {
-        setRejectedPicks([]);
-        setKeptIds([]);
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error ?? "Something went wrong");
       }
+      if (failureReason) {
+          setKeptIds([]);
+      }
+      // NDJSON: one event per line, picks arrive as soon as each one is ready.
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (value) buffer += value;
+        const lines = buffer.split("\n");
+        buffer = done ? "" : lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line) as RecommendEvent;
+          if (event.type === "pick") {
+            received++;
+            rememberPick(event.pick.title.tmdbId, event.pick.title.title);
+            setPicks((current) => [...(current ?? []), event.pick]);
+          } else if (event.type === "error") {
+            throw new Error(event.error);
+          }
+        }
+        if (done) break;
+      }
+      if (received === 0) throw new Error("No picks came back. Try again or loosen tonight's filters.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
-      setPicks(failureReason ? [] : null);
+      if (received === 0) setPicks(failureReason ? [] : null);
     } finally {
       setLoading(false);
     }
   }
 
   function rejectPick(pick: Recommendation) {
-    setRejectedPicks((current) => current.some((item) => item.title.tmdbId === pick.title.tmdbId)
-      ? current
-      : [...current, pick]);
+    setSessionExcluded((current) => current.includes(pick.title.tmdbId) ? current : [...current, pick.title.tmdbId]);
     setKeptIds((current) => current.filter((id) => id !== pick.titleId));
     setPicks((current) => current?.filter((item) => item.titleId !== pick.titleId) ?? current);
-
-    if (!pick.titleId.startsWith("discovery-")) {
-      void fetch(`/api/watchlist/by-title/${pick.titleId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "not_tonight" }),
-      });
-    }
   }
 
   function toggleKeep(pick: Recommendation) {
@@ -147,13 +193,13 @@ export function TonightPicker() {
 
   function resetFlow() {
     setPicks(null);
-    setRejectedPicks([]);
+    setSessionExcluded([]);
     setKeptIds([]);
     setSelectedPick(null);
     setError(null);
   }
 
-  const finalPick = selectedPick ?? (picks?.length === 1 ? picks[0] : null);
+  const finalPick = selectedPick ?? (!loading && picks?.length === 1 ? picks[0] : null);
 
   return (
     <div className="mx-auto max-w-lg px-4 py-6 space-y-6">
@@ -223,7 +269,7 @@ export function TonightPicker() {
         <div className="space-y-4">
           <div>
             <p className="text-sm font-medium text-zinc-200">
-              {picks.length === 2 ? "Compare the final two" : "Three picks for tonight"}
+              {loading ? "Finding picks..." : picks.length === 2 ? "Compare the final two" : picks.length === 1 ? "One pick left" : "Picks for tonight"}
             </p>
             <p className="mt-1 text-pretty text-sm text-zinc-500">
               {picks.length === 2
@@ -289,9 +335,9 @@ export function TonightPicker() {
       )}
 
       {loading && (
-        <div className="space-y-4" aria-label="Finding three recommendations">
-          <div className="h-5 w-40 animate-pulse rounded bg-white/5" />
-          {[...Array(3)].map((_, i) => <div key={i} className="h-64 animate-pulse rounded-[24px] border border-white/8 bg-zinc-900" />)}
+        <div className="space-y-4" aria-label="Finding three recommendations" aria-busy="true">
+          {!picks?.length && <div className="h-5 w-40 animate-pulse rounded bg-white/5" />}
+          {[...Array(Math.max(0, 3 - (picks?.length ?? 0)))].map((_, i) => <div key={i} className="h-64 animate-pulse rounded-[24px] border border-white/8 bg-zinc-900" />)}
         </div>
       )}
 
@@ -334,6 +380,7 @@ function RecommendCard({ pick, colors, accent, comparing, kept, onKeep, onReject
   const { openTrailer, trailerLoading, trailerError } = useTrailer({
     tmdbId: pick.title.tmdbId,
     type: pick.title.type,
+    knownKey: pick.trailerKey,
   });
 
   const slotColor =
@@ -371,7 +418,9 @@ function RecommendCard({ pick, colors, accent, comparing, kept, onKeep, onReject
             </div>
           )}
           <p className="text-pretty text-[12px] text-zinc-400">
-            {pick.providers.length > 0 ? pick.providers.slice(0, 2).join(" · ") : "Streaming source not found"}
+            {pick.providerKind
+              ? `${PROVIDER_KIND_LABEL[pick.providerKind]} ${pick.providers.slice(0, 2).join(" · ")}`
+              : "Not available in the US right now"}
           </p>
         </div>
       </div>
@@ -426,7 +475,7 @@ function FinalChoice({ pick, onOpenDetails, onReject, onStartOver }: {
   onReject: () => void;
   onStartOver: () => void;
 }) {
-  const { openTrailer, trailerLoading, trailerError } = useTrailer({ tmdbId: pick.title.tmdbId, type: pick.title.type });
+  const { openTrailer, trailerLoading, trailerError } = useTrailer({ tmdbId: pick.title.tmdbId, type: pick.title.type, knownKey: pick.trailerKey });
   const [saved, setSaved] = useState(false);
 
   async function saveToWatchlist() {
@@ -444,7 +493,12 @@ function FinalChoice({ pick, onOpenDetails, onReject, onStartOver }: {
         <p className="text-sm font-medium a-text">Tonight&apos;s choice</p>
         <h2 className="mt-1 text-balance text-2xl font-semibold text-zinc-50">{pick.title.title}</h2>
         <p className="mt-2 text-sm text-zinc-400 tabular-nums">
-          {[pick.title.year, pick.title.runtime ? `${pick.title.runtime} min` : null, pick.providers[0]].filter(Boolean).join(" · ")}
+          {[pick.title.year, pick.title.runtime ? `${pick.title.runtime} min` : null].filter(Boolean).join(" · ")}
+        </p>
+        <p className="mt-1 text-sm text-zinc-300">
+          {pick.providerKind
+            ? `${PROVIDER_KIND_LABEL[pick.providerKind]} ${pick.providers.slice(0, 3).join(", ")}`
+            : "Not available to stream, rent, or buy in the US right now"}
         </p>
       </div>
       {pick.title.posterPath && (
@@ -455,10 +509,10 @@ function FinalChoice({ pick, onOpenDetails, onReject, onStartOver }: {
       <div className="space-y-3 p-5">
         {pick.watchUrl ? (
           <a href={pick.watchUrl} target="_blank" rel="noreferrer" className="block w-full rounded-full a-bg py-3.5 text-center text-sm font-semibold text-black hover:opacity-90">
-            Watch now ↗
+            Where to watch ↗
           </a>
         ) : (
-          <p className="rounded-2xl bg-white/5 px-4 py-3 text-center text-sm text-zinc-400">No streaming link found.</p>
+          <p className="rounded-2xl bg-white/5 px-4 py-3 text-center text-sm text-zinc-400">No watch link found.</p>
         )}
         <button type="button" onClick={openTrailer} disabled={trailerLoading} className="w-full rounded-full border border-white/10 py-3 text-sm font-medium text-zinc-200 hover:bg-white/5 disabled:opacity-50 cursor-pointer">
           {trailerLoading ? "Finding trailer..." : "Watch trailer ↗"}

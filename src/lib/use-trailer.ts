@@ -5,9 +5,13 @@ import { useState } from "react";
 interface TrailerOptions {
   tmdbId: number;
   type: string;
+  /** YouTube key already known (eg. returned with a recommendation). Skips the lookup. */
+  knownKey?: string | null;
 }
 
-export function useTrailer({ tmdbId, type }: TrailerOptions) {
+const youtubeUrl = (key: string) => `https://www.youtube.com/watch?v=${encodeURIComponent(key)}`;
+
+export function useTrailer({ tmdbId, type, knownKey }: TrailerOptions) {
   const [trailerLoading, setTrailerLoading] = useState(false);
   const [trailerError, setTrailerError] = useState<string | null>(null);
 
@@ -15,6 +19,11 @@ export function useTrailer({ tmdbId, type }: TrailerOptions) {
     if (trailerLoading) return;
 
     setTrailerError(null);
+
+    if (knownKey) {
+      window.open(youtubeUrl(knownKey), "_blank", "noopener,noreferrer");
+      return;
+    }
 
     const trailerWindow = window.open("about:blank", "_blank");
     if (!trailerWindow) {
@@ -38,9 +47,7 @@ export function useTrailer({ tmdbId, type }: TrailerOptions) {
         return;
       }
 
-      trailerWindow.location.replace(
-        `https://www.youtube.com/watch?v=${encodeURIComponent(data.youtubeKey)}`
-      );
+      trailerWindow.location.replace(youtubeUrl(data.youtubeKey));
     } catch {
       trailerWindow.close();
       setTrailerError("Could not open the trailer. Try again.");
