@@ -5,7 +5,7 @@ import {
   getTv,
   normalizeMovie,
   normalizeTv,
-  watchProviders,
+  watchOptions,
 } from "@/lib/tmdb";
 
 const DetailsSchema = z.object({
@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       details: {
         ...title,
-        providers: watchProviders(raw),
+        ...watchOptions(raw),
       },
     });
   } catch {
