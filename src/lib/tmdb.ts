@@ -249,3 +249,39 @@ export function watchProviders(data: TmdbMovie | TmdbTv, region = "US"): string[
 export function watchProviderLink(data: TmdbMovie | TmdbTv, region = "US"): string | null {
   return watchOptions(data, region).watchUrl;
 }
+
+export interface TmdbListItem {
+  id: number;
+  title?: string;
+  name?: string;
+  release_date?: string;
+  first_air_date?: string;
+  genre_ids?: number[];
+  vote_average: number;
+  vote_count: number;
+  popularity: number;
+  adult?: boolean;
+  original_language?: string;
+}
+
+/** TMDB's "people who liked this also liked" list for a title (first page, ~20 items). */
+export async function getRecommendations(type: "movie" | "tv", id: number): Promise<TmdbListItem[]> {
+  const data = await get<{ results: TmdbListItem[] }>(`/${type}/${id}/recommendations`);
+  return (data.results ?? []).filter((r) => !r.adult);
+}
+
+let genreCache: Promise<Map<number, string>> | null = null;
+
+/** Movie and TV genre id → name (cached for the life of the server instance). */
+export function genreNames(): Promise<Map<number, string>> {
+  genreCache ??= Promise.all([
+    get<{ genres: { id: number; name: string }[] }>("/genre/movie/list"),
+    get<{ genres: { id: number; name: string }[] }>("/genre/tv/list"),
+  ])
+    .then(([m, t]) => new Map([...m.genres, ...t.genres].map((g) => [g.id, g.name])))
+    .catch((err) => {
+      genreCache = null;
+      throw err;
+    });
+  return genreCache;
+}

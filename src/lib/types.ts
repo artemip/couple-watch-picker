@@ -80,6 +80,23 @@ export type RecommendEvent =
   | { type: "done"; count: number }
   | { type: "error"; error: string };
 
+export type TimeBudget = "any" | "short" | "standard" | "episode";
+
+export const TIME_LIMIT_MIN: Record<TimeBudget, number | null> = {
+  any: null,
+  short: 100,
+  standard: 140,
+  episode: null, // TV only; any episode length
+};
+
+/** One person's answers when each of you answers on your own phone. */
+export interface PersonPrefs {
+  energy: EnergyLevel | null;
+  moods: string[];
+  vibe: string[];
+  veto: string;
+}
+
 export interface TonightContext {
   energy: EnergyLevel | null;
   moods: string[];
@@ -87,6 +104,36 @@ export interface TonightContext {
   vibe: string[];
   watchWith: WatchWith;
   veto: string;
+  time?: TimeBudget;
+  /** Set in two-phone mode: each person's own answers (the shared fields above stay empty). */
+  people?: { artem?: PersonPrefs; alexa?: PersonPrefs };
+}
+
+export type SessionStatus = "waiting" | "generating" | "ready" | "error";
+
+export interface WatchSessionData {
+  code: string;
+  mediaType: MediaType;
+  time: TimeBudget;
+  artem: PersonPrefs | null;
+  alexa: PersonPrefs | null;
+  picks: Recommendation[];
+  status: SessionStatus;
+  expiresAt: string;
+}
+
+/** The context two-phone answers add up to. Used by the server and both phones. */
+export function sessionContext(s: Pick<WatchSessionData, "mediaType" | "time" | "artem" | "alexa">): TonightContext {
+  return {
+    energy: null,
+    moods: [],
+    vibe: [],
+    veto: "",
+    watchWith: "together",
+    mediaType: s.time === "episode" ? "tv" : s.mediaType,
+    time: s.time,
+    people: { artem: s.artem ?? undefined, alexa: s.alexa ?? undefined },
+  };
 }
 
 export type RecommendationFailureReason = "too_long" | "wrong_mood" | "already_seen" | "unavailable";

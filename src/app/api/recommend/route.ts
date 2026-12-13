@@ -1,33 +1,53 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { anthropic } from "@/lib/anthropic";
 import {
   findTitle,
+  genreNames,
   getMovie,
+  getRecommendations,
   getTv,
   normalizeMovie,
   normalizeTv,
   pickTrailerKey,
   watchOptions,
+  type TmdbListItem,
   type TmdbMovie,
   type TmdbTv,
 } from "@/lib/tmdb";
-import type {
-  Recommendation,
-  RecommendationFailureReason,
-  RecommendEvent,
-  RecommendSlot,
-  TitleData,
-  TonightContext,
+import {
+  buildPrompt,
+  qualityScore,
+  tasteProfile,
+  type PromptDiscoveryItem,
+  type PromptWatchlistItem,
+  type RatedTitle,
+} from "@/lib/recommend-prompt";
+import {
+  sessionContext,
+  TIME_LIMIT_MIN,
+  type MediaType,
+  type PersonPrefs,
+  type Recommendation,
+  type RecommendationFailureReason,
+  type RecommendEvent,
+  type RecommendSlot,
+  type TimeBudget,
+  type TitleData,
+  type TonightContext,
 } from "@/lib/types";
 
 export const maxDuration = 60;
 
 const MODEL = "claude-sonnet-5-5";
 const PICK_COUNT = 3;
-/** How long to wait for watchlist streaming info before prompting Claude without it. */
-const PROVIDER_BUDGET_MS = 1200;
+/** Picks asked of the model; the extras are backups for titles the filters reject. */
+const LINE_COUNT = 5;
+/** How long to wait for TMDB data before prompting without it. */
+const TMDB_BUDGET_MS = 1500;
 const TMDB_CONCURRENCY = 16;
+const SEED_COUNT = 10;
+const DISCOVERY_LIMIT = 40;
 
 const SLOTS: RecommendSlot[] = ["safe", "artem", "alexa", "couple", "wildcard"];
 
@@ -38,15 +58,17 @@ interface RecommendationRequest extends TonightContext {
   /** Titles shown in recent sessions on this device, to keep suggestions fresh. */
   recentTmdbIds?: number[];
   recentTitles?: string[];
+  /** Two-phone mode: build the context from this session's answers and save picks to it. */
+  sessionCode?: string;
 }
 
 interface ParsedPick {
   slot: RecommendSlot;
-  source: "watchlist" | "discovery";
-  titleId?: string;
-  discoveryTitle?: string;
-  discoveryYear?: number;
-  discoveryType?: "movie" | "tv";
+  source: "watchlist" | "candidate" | "other";
+  handle?: string;
+  title?: string;
+  year?: number;
+  type?: "movie" | "tv";
   whyTonight: string;
   whyMiss: string;
   artemFit: Recommendation["artemFit"];
@@ -66,13 +88,6 @@ const EMPTY_METADATA: PickMetadata = {
   trailerKey: null,
   tmdbRating: null,
   tmdbRatingCount: 0,
-};
-
-const FAILURE_REASON_LABELS: Record<RecommendationFailureReason, string> = {
-  too_long: "The previous picks were too long. Favor shorter movies (under ~105 min) or single TV episodes.",
-  wrong_mood: "The previous picks did not match tonight's mood. Try a clearly different tone.",
-  already_seen: "They had already seen the previous picks. Favor less obvious titles.",
-  unavailable: "The previous picks were not available to stream. Only pick titles with a known streaming service.",
 };
 
 function metadataFrom(raw: TmdbMovie | TmdbTv): PickMetadata {
@@ -109,14 +124,7 @@ function pooled<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): P
   );
 }
 
-function shuffle<T>(arr: T[]): T[] {
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
+const within = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<void>((r) => setTimeout(r, ms))]);
 
 function toTitleData(t: TitleData): TitleData {
   return {
@@ -135,61 +143,92 @@ function toTitleData(t: TitleData): TitleData {
   };
 }
 
-export async function POST(req: NextRequest) {
-  const ctx = (await req.json()) as RecommendationRequest;
+const json = (v: unknown) => JSON.parse(JSON.stringify(v));
 
-  const [entries, ratings, history] = await Promise.all([
+export async function POST(req: NextRequest) {
+  const body = (await req.json()) as RecommendationRequest;
+  let ctx: RecommendationRequest = body;
+  let sessionId: string | null = null;
+
+  if (body.sessionCode) {
+    const code = String(body.sessionCode).trim().toUpperCase();
+    const s = await prisma.watchSession.findUnique({ where: { code } });
+    if (!s || s.expiresAt < new Date()) return NextResponse.json({ error: "This session has expired." }, { status: 404 });
+    if (!s.artem || !s.alexa) return NextResponse.json({ error: "Waiting for both answers." }, { status: 409 });
+    // Only one phone generates; the other polls the session for the picks.
+    const claimed = await prisma.watchSession.updateMany({
+      where: { id: s.id, status: { in: ["waiting", "error"] } },
+      data: { status: "generating", picks: [] },
+    });
+    if (claimed.count === 0) return NextResponse.json({ error: "Already generating." }, { status: 409 });
+    sessionId = s.id;
+    ctx = {
+      ...sessionContext({
+        mediaType: s.mediaType as MediaType,
+        time: s.time as TimeBudget,
+        artem: s.artem as unknown as PersonPrefs,
+        alexa: s.alexa as unknown as PersonPrefs,
+      }),
+      recentTmdbIds: body.recentTmdbIds,
+      recentTitles: body.recentTitles,
+    };
+  }
+
+  const time: TimeBudget = ctx.time ?? "any";
+  const mediaType: MediaType = time === "episode" ? "tv" : ctx.mediaType ?? "any";
+  const minuteLimit = TIME_LIMIT_MIN[time];
+  ctx = { ...ctx, mediaType, time };
+
+  const [entries, ratingRows, history] = await Promise.all([
     prisma.watchlistEntry.findMany({
       where: { status: "active" },
       include: { title: true },
       orderBy: { addedAt: "desc" },
-      take: 80,
+      take: 120,
     }),
     prisma.rating.findMany({
-      include: { title: { select: { tmdbId: true, title: true, genres: true } } },
+      include: { title: { select: { tmdbId: true, title: true, year: true, genres: true, type: true } } },
       orderBy: { updatedAt: "desc" },
-      take: 250,
+      take: 400,
     }),
     prisma.watchHistory.findMany({
-      select: { watchedAt: true, title: { select: { tmdbId: true, title: true } } },
+      select: { title: { select: { tmdbId: true, title: true } } },
       orderBy: { watchedAt: "desc" },
-      take: 300,
+      take: 400,
     }),
   ]);
+  const ratings: RatedTitle[] = ratingRows;
 
-  // Everything they've already seen, plus anything rejected earlier this session.
+  // ── Exclusions ────────────────────────────────────────────────────────────
   const sessionExcluded = new Set(
-    (Array.isArray(ctx.excludeTmdbIds) ? ctx.excludeTmdbIds : [])
-      .filter((id) => Number.isInteger(id) && id > 0)
-      .slice(0, 100),
+    (Array.isArray(ctx.excludeTmdbIds) ? ctx.excludeTmdbIds : []).filter((id) => Number.isInteger(id) && id > 0).slice(0, 100),
   );
   const watched = new Map<number, string>();
-  for (const r of ratings) watched.set(r.title.tmdbId, r.title.title);
+  for (const r of ratingRows) watched.set(r.title.tmdbId, r.title.title);
   for (const h of history) watched.set(h.title.tmdbId, h.title.title);
-  // Shown on recent nights: kept out so each night brings something new. The
-  // model ignores a soft "avoid these" too often, so this is enforced here.
+  // Shown on recent nights: enforced here, because the model ignores a soft "avoid" too often.
   const recentIds = new Set(
     (Array.isArray(ctx.recentTmdbIds) ? ctx.recentTmdbIds : []).filter((id) => Number.isInteger(id)).slice(0, 60),
   );
+  const recentTitles = (Array.isArray(ctx.recentTitles) ? ctx.recentTitles : [])
+    .filter((t): t is string => typeof t === "string")
+    .map((t) => t.slice(0, 100))
+    .slice(0, 60);
   const hardExcluded = (tmdbId: number) => sessionExcluded.has(tmdbId) || watched.has(tmdbId);
-  const typeOk = (type: string) => ctx.mediaType === "any" || !ctx.mediaType || type === ctx.mediaType;
+  const typeOk = (type: string) => mediaType === "any" || type === mediaType;
+  const fitsTime = (type: string, runtime: number | null) => !minuteLimit || type !== "movie" || runtime === null || runtime <= minuteLimit;
 
-  let candidates = entries.filter((e) => !hardExcluded(e.title.tmdbId) && typeOk(e.title.type));
-  const fresh = candidates.filter((e) => !recentIds.has(e.title.tmdbId));
+  let pool = entries.filter((e) => !hardExcluded(e.title.tmdbId) && typeOk(e.title.type) && fitsTime(e.title.type, e.title.runtime));
+  const fresh = pool.filter((e) => !recentIds.has(e.title.tmdbId));
   // Small watchlist: let recent titles back in rather than leave too little to choose from.
-  if (fresh.length >= 8) candidates = fresh;
+  if (fresh.length >= 8) pool = fresh;
+  const watchlistIds = new Set(entries.map((e) => e.title.tmdbId));
   const isExcluded = (tmdbId: number) =>
-    hardExcluded(tmdbId) || (recentIds.has(tmdbId) && !candidates.some((e) => e.title.tmdbId === tmdbId));
-  // Short handles ("W1") instead of 25-char database ids, which the model miscopies.
-  const shuffled = shuffle(candidates.map((e) => e.title));
-  const byHandle = new Map(shuffled.map((t, i) => [`W${i + 1}`, t]));
-  const byTmdbId = new Map(candidates.map((e) => [e.title.tmdbId, e.title]));
+    hardExcluded(tmdbId) || (recentIds.has(tmdbId) && !pool.some((e) => e.title.tmdbId === tmdbId));
 
-  // Start TMDB lookups for every candidate now. The prompt uses whatever has
-  // come back within the budget; picks reuse the same in-flight promises.
+  // ── TMDB lookups (watchlist details + candidates), in parallel ─────────────
   const settled = new Map<string, PickMetadata>();
-  const metaPromises = new Map<string, Promise<PickMetadata>>();
-  const jobs = pooled(candidates, TMDB_CONCURRENCY, async ({ title }) => {
+  const metaJobs = pooled(pool, TMDB_CONCURRENCY, async ({ title }) => {
     try {
       const meta = metadataFrom(await fetchRaw(title.type, title.tmdbId));
       settled.set(title.id, meta);
@@ -198,26 +237,94 @@ export async function POST(req: NextRequest) {
       return EMPTY_METADATA;
     }
   });
-  candidates.forEach((e, i) => metaPromises.set(e.title.id, jobs[i]));
-  await Promise.race([
-    Promise.allSettled(jobs),
-    new Promise((r) => setTimeout(r, PROVIDER_BUDGET_MS)),
+  const metaPromises = new Map(pool.map((e, i) => [e.title.id, metaJobs[i]]));
+
+  const seeds = pickSeeds(ratingRows, ctx.watchWith, mediaType);
+  const discoveriesPromise = buildDiscoveries(seeds, {
+    exclude: (id) => isExcluded(id) || watchlistIds.has(id),
+    typeOk,
+    minuteLimit,
+  });
+
+  const [discoveries] = await Promise.all([
+    within(discoveriesPromise, TMDB_BUDGET_MS + 1000).then((d) => d ?? []),
+    within(Promise.allSettled(metaJobs), TMDB_BUDGET_MS),
   ]);
 
-  const recentTitles = (Array.isArray(ctx.recentTitles) ? ctx.recentTitles : [])
-    .filter((t): t is string => typeof t === "string")
-    .map((t) => t.slice(0, 100))
-    .slice(0, 60);
-  const prompt = buildPrompt(ctx, byHandle, settled, ratings, [...watched.values()], recentTitles);
+  // Watchlist best-rated first; short handles ("W1") because the model miscopies database ids.
+  const watchlistSorted = [...pool].sort((a, b) => {
+    const ma = settled.get(a.title.id);
+    const mb = settled.get(b.title.id);
+    return qualityScore(mb?.tmdbRating ?? null, mb?.tmdbRatingCount ?? 0) - qualityScore(ma?.tmdbRating ?? null, ma?.tmdbRatingCount ?? 0);
+  });
+  const byHandle = new Map(watchlistSorted.map((e, i) => [`W${i + 1}`, e.title]));
+  const promptWatchlist: PromptWatchlistItem[] = watchlistSorted.map((e, i) => ({
+    handle: `W${i + 1}`,
+    title: e.title.title,
+    year: e.title.year,
+    type: e.title.type,
+    genres: e.title.genres,
+    runtime: e.title.runtime,
+    rating: settled.get(e.title.id)?.tmdbRating ?? null,
+    votes: settled.get(e.title.id)?.tmdbRatingCount ?? 0,
+  }));
+  const byCandidate = new Map(discoveries.map((d) => [d.handle, d]));
 
+  const prompt = buildPrompt({
+    ctx,
+    failureReason: ctx.failureReason,
+    taste: tasteProfile(ratings),
+    watchlist: promptWatchlist,
+    discoveries,
+    watchedTitles: [...watched.values()],
+    recentTitles,
+    lineCount: LINE_COUNT,
+  });
+
+  // ── Stream picks ──────────────────────────────────────────────────────────
   const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
+  const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const send = (event: RecommendEvent) => controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      let clientGone = false;
+      // If the phone disconnects, keep going: in two-phone mode the picks still get saved for the other phone.
+      const send = (event: RecommendEvent) => {
+        if (clientGone) return;
+        try {
+          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+        } catch {
+          clientGone = true;
+        }
+      };
 
       const usedTmdbIds = new Set<number>();
-      let emitted = 0;
+      const emittedPicks: Recommendation[] = [];
       const inFlight: Promise<void>[] = [];
+      // Session writes run one at a time so the other phone sees picks in order.
+      let sessionWrites = Promise.resolve();
+      const saveSession = (data: { picks?: Recommendation[]; status?: string }) => {
+        if (!sessionId) return;
+        const id = sessionId;
+        sessionWrites = sessionWrites
+          .then(() => prisma.watchSession.update({ where: { id }, data: { ...data, picks: data.picks ? json(data.picks) : undefined } }))
+          .then(() => undefined)
+          .catch((err) => console.error("session write failed", err));
+      };
+
+      async function fromTmdb(id: number, type: "movie" | "tv", base: Omit<Recommendation, "titleId" | "title" | keyof PickMetadata>) {
+        if (isExcluded(id) || usedTmdbIds.has(id) || !typeOk(type)) return null;
+        usedTmdbIds.add(id);
+        const saved = entries.find((e) => e.title.tmdbId === id && pool.includes(e))?.title;
+        if (saved) {
+          const meta = (await metaPromises.get(saved.id)) ?? EMPTY_METADATA;
+          return { ...base, titleId: saved.id, title: toTitleData(saved), ...meta };
+        }
+        if (watchlistIds.has(id)) return null; // on the watchlist but filtered out above
+        const raw = await fetchRaw(type, id);
+        const full = type === "movie" ? normalizeMovie(raw as TmdbMovie) : normalizeTv(raw as TmdbTv);
+        if (!fitsTime(type, full.runtime)) return null;
+        const title: TitleData = { id: `discovery-${id}`, ...full };
+        return { ...base, titleId: title.id, title, ...metadataFrom(raw) };
+      }
 
       async function resolvePick(p: ParsedPick): Promise<Recommendation | null> {
         if (!SLOTS.includes(p.slot)) return null;
@@ -229,41 +336,31 @@ export async function POST(req: NextRequest) {
           alexaFit: p.alexaFit,
           watchTogether: p.watchTogether,
         };
+        const handle = p.handle?.trim().toUpperCase();
 
-        if (p.source === "watchlist" && p.titleId) {
-          const title = byHandle.get(p.titleId.trim().toUpperCase());
+        if (p.source === "watchlist" && handle) {
+          const title = byHandle.get(handle);
           if (!title || usedTmdbIds.has(title.tmdbId)) return null;
           usedTmdbIds.add(title.tmdbId);
           const meta = (await metaPromises.get(title.id)) ?? EMPTY_METADATA;
           return { ...base, titleId: title.id, title: toTitleData(title), ...meta };
         }
-
-        if (p.source === "discovery" && p.discoveryTitle) {
-          const found = await findTitle(p.discoveryTitle, p.discoveryType ?? (ctx.mediaType === "tv" ? "tv" : "movie"), p.discoveryYear);
-          if (!found || isExcluded(found.id) || usedTmdbIds.has(found.id)) return null;
-          if (ctx.mediaType && ctx.mediaType !== "any" && found.type !== ctx.mediaType) return null;
-          usedTmdbIds.add(found.id);
-
-          // Claude sometimes "discovers" something already on the watchlist.
-          const saved = byTmdbId.get(found.id);
-          if (saved) {
-            const meta = (await metaPromises.get(saved.id)) ?? EMPTY_METADATA;
-            return { ...base, titleId: saved.id, title: toTitleData(saved), ...meta };
-          }
-
-          const raw = await fetchRaw(found.type, found.id);
-          const full = found.type === "movie" ? normalizeMovie(raw as TmdbMovie) : normalizeTv(raw as TmdbTv);
-          const title: TitleData = { id: `discovery-${found.id}`, ...full };
-          return { ...base, titleId: title.id, title, ...metadataFrom(raw) };
+        if (p.source === "candidate" && handle) {
+          const c = byCandidate.get(handle);
+          return c ? fromTmdb(c.tmdbId, c.type, base) : null;
+        }
+        if (p.source === "other" && p.title) {
+          const found = await findTitle(p.title, p.type ?? (mediaType === "tv" ? "tv" : "movie"), p.year);
+          return found ? fromTmdb(found.id, found.type, base) : null;
         }
         return null;
       }
 
-      // Sonnet 5.5 thinks by default, which cost ~7s before the first word.
-      // This is a ranking task, not a reasoning one: no thinking, medium effort.
-      const stream = anthropic.messages.stream({
+      // No thinking: an offline check against their ratings showed no gain from it,
+      // and it adds 2-4s (7s at default effort) before the first pick.
+      const claude = anthropic.messages.stream({
         model: MODEL,
-        max_tokens: 1500,
+        max_tokens: 2500,
         thinking: { type: "between_tools" },
         output_config: { effort: "medium" },
         messages: [{ role: "user", content: prompt }],
@@ -281,11 +378,12 @@ export async function POST(req: NextRequest) {
         inFlight.push(
           resolvePick(parsed)
             .then((pick) => {
-              if (!pick || emitted >= PICK_COUNT) return;
-              emitted++;
+              if (!pick || emittedPicks.length >= PICK_COUNT) return;
+              emittedPicks.push(pick);
               send({ type: "pick", pick });
-              // Got enough: stop paying for (and waiting on) the backup line.
-              if (emitted >= PICK_COUNT) stream.abort();
+              saveSession({ picks: emittedPicks });
+              // Got enough: stop paying for (and waiting on) the backup lines.
+              if (emittedPicks.length >= PICK_COUNT) claude.abort();
             })
             .catch((err) => console.error("pick resolve failed", err)),
         );
@@ -293,7 +391,7 @@ export async function POST(req: NextRequest) {
 
       try {
         let buffer = "";
-        stream.on("text", (delta) => {
+        claude.on("text", (delta) => {
           buffer += delta;
           let nl: number;
           while ((nl = buffer.indexOf("\n")) >= 0) {
@@ -302,26 +400,33 @@ export async function POST(req: NextRequest) {
           }
         });
         try {
-          await stream.finalMessage();
+          await claude.finalMessage();
         } catch (err) {
           // abort() after enough picks lands here; anything else is a real failure.
-          if (emitted < PICK_COUNT && !stream.aborted) throw err;
+          if (emittedPicks.length < PICK_COUNT && !claude.aborted) throw err;
         }
         handleLine(buffer);
         await Promise.allSettled(inFlight);
-        send({ type: "done", count: emitted });
+        saveSession({ status: emittedPicks.length ? "ready" : "error" });
+        send({ type: "done", count: emittedPicks.length });
       } catch (err) {
         console.error(err);
         const message = err instanceof Error ? err.message : "Unknown error";
-        if (emitted === 0) send({ type: "error", error: `Recommendation failed: ${message}` });
-        else send({ type: "done", count: emitted });
+        saveSession({ status: emittedPicks.length ? "ready" : "error" });
+        if (emittedPicks.length === 0) send({ type: "error", error: `Recommendation failed: ${message}` });
+        else send({ type: "done", count: emittedPicks.length });
       } finally {
-        controller.close();
+        await sessionWrites;
+        try {
+          controller.close();
+        } catch {
+          // already closed by a disconnect
+        }
       }
     },
   });
 
-  return new Response(body, {
+  return new Response(stream, {
     headers: {
       "Content-Type": "application/x-ndjson; charset=utf-8",
       "Cache-Control": "no-store",
@@ -330,110 +435,98 @@ export async function POST(req: NextRequest) {
   });
 }
 
-interface RatingRow {
+interface SeedRow {
   person: string;
   score: number | null;
-  wouldRewatch: boolean | null;
-  tags: string[];
-  note: string | null;
-  title: { title: string; genres: string[] };
+  title: { tmdbId: number; title: string; type: string };
 }
 
-function tasteBlurb(list: RatingRow[]) {
-  if (list.length === 0) return "No ratings yet.";
-  const fmt = (r: RatingRow) => {
-    const extras = [...r.tags.slice(0, 2), r.note?.slice(0, 60)].filter(Boolean).join("; ");
-    return extras ? `${r.title.title} (${extras})` : r.title.title;
-  };
-  const loved = list.filter((r) => r.score === 2);
-  const liked = list.filter((r) => r.score === 1);
-  const disliked = list.filter((r) => (r.score ?? 0) < 0);
-  const genreCounts: Record<string, number> = {};
-  for (const r of list) for (const g of r.title.genres) genreCounts[g] = (genreCounts[g] ?? 0) + (r.score ?? 0);
-  const ranked = Object.entries(genreCounts).sort((a, b) => b[1] - a[1]);
-  const lines: string[] = [];
-  if (loved.length) lines.push(`Loved: ${loved.slice(0, 15).map(fmt).join(", ")}`);
-  if (liked.length) lines.push(`Liked: ${liked.slice(0, 12).map(fmt).join(", ")}`);
-  if (disliked.length) lines.push(`Disliked: ${disliked.slice(0, 10).map(fmt).join(", ")}`);
-  const top = ranked.filter(([, n]) => n > 0).slice(0, 5).map(([g]) => g);
-  const bottom = ranked.filter(([, n]) => n < 0).slice(-3).map(([g]) => g);
-  if (top.length) lines.push(`Favorite genres: ${top.join(", ")}`);
-  if (bottom.length) lines.push(`Least favorite genres: ${bottom.join(", ")}`);
-  return lines.join("\n");
+/**
+ * Titles to find "more like this" for: ones both loved (or the solo viewer loved),
+ * sampled with a lean toward the strongest so each night draws from a different mix.
+ */
+function pickSeeds(rows: SeedRow[], watchWith: TonightContext["watchWith"], mediaType: MediaType) {
+  const byTitle = new Map<number, { t: SeedRow["title"]; artem?: number; alexa?: number }>();
+  for (const r of rows) {
+    if (r.score === null) continue;
+    const row = byTitle.get(r.title.tmdbId) ?? { t: r.title };
+    if (r.person === "artem") row.artem = r.score;
+    if (r.person === "alexa") row.alexa = r.score;
+    byTitle.set(r.title.tmdbId, row);
+  }
+  const weighted = [...byTitle.values()]
+    .filter((r) => mediaType === "any" || r.t.type === mediaType)
+    .map((r) => {
+      if (watchWith === "artem_solo") return { r, w: (r.artem ?? 0) === 2 ? 2 : (r.artem ?? 0) === 1 ? 0.5 : 0 };
+      if (watchWith === "alexa_solo") return { r, w: (r.alexa ?? 0) === 2 ? 2 : (r.alexa ?? 0) === 1 ? 0.5 : 0 };
+      if ((r.artem ?? 0) < 0 || (r.alexa ?? 0) < 0) return { r, w: 0 };
+      const sum = (r.artem ?? 0) + (r.alexa ?? 0);
+      return { r, w: sum >= 4 ? 3 : sum === 3 ? 2 : sum === 2 && r.artem !== undefined && r.alexa !== undefined ? 1 : 0 };
+    })
+    .filter((x) => x.w > 0);
+  // Weighted sample without replacement (Efraimidis-Spirakis).
+  return weighted
+    .map((x) => ({ ...x, k: Math.random() ** (1 / x.w) }))
+    .sort((a, b) => b.k - a.k)
+    .slice(0, SEED_COUNT)
+    .map((x) => ({ tmdbId: x.r.t.tmdbId, title: x.r.t.title, type: x.r.t.type as "movie" | "tv" }));
 }
 
-function buildPrompt(
-  ctx: RecommendationRequest,
-  watchlist: Map<string, TitleData>,
-  providerInfo: Map<string, PickMetadata>,
-  ratings: RatingRow[],
-  watchedTitles: string[],
-  recentTitles: string[],
-) {
-  const watchlistBlurb = watchlist.size
-    ? [...watchlist]
-        .map(([handle, t]) => {
-          const meta = providerInfo.get(t.id);
-          const where = !meta
-            ? "availability unknown"
-            : meta.providerKind
-              ? `${meta.providerKind === "stream" ? "streaming" : meta.providerKind}: ${meta.providers.slice(0, 3).join(", ")}`
-              : "not available in US";
-          return `- ${handle}: ${t.title} (${t.year ?? "?"}) | ${t.type} | ${t.genres.slice(0, 3).join(", ")} | ${t.runtime ?? "?"} min | ${where}`;
-        })
-        .join("\n")
-    : "(empty)";
+async function buildDiscoveries(
+  seeds: { tmdbId: number; title: string; type: "movie" | "tv" }[],
+  opts: { exclude: (tmdbId: number) => boolean; typeOk: (type: string) => boolean; minuteLimit: number | null },
+): Promise<(PromptDiscoveryItem & { tmdbId: number })[]> {
+  const [genres, lists] = await Promise.all([
+    genreNames().catch(() => new Map<number, string>()),
+    Promise.all(seeds.map((s) => getRecommendations(s.type, s.tmdbId).catch(() => [] as TmdbListItem[]))),
+  ]);
+  const agg = new Map<number, { item: TmdbListItem; type: "movie" | "tv"; because: string[] }>();
+  seeds.forEach((seed, i) => {
+    for (const item of lists[i]) {
+      if (opts.exclude(item.id) || !opts.typeOk(seed.type)) continue;
+      const row = agg.get(item.id) ?? { item, type: seed.type, because: [] };
+      if (!row.because.includes(seed.title)) row.because.push(seed.title);
+      agg.set(item.id, row);
+    }
+  });
+  // Ranked by quality (vote-count-aware), with a small boost when several of their favorites point to it.
+  let ranked = [...agg.values()]
+    .map((r) => ({ ...r, score: qualityScore(r.item.vote_average, r.item.vote_count) + 0.1 * (r.because.length - 1) }))
+    .sort((a, b) => b.score - a.score);
 
-  const watchWithLabel =
-    ctx.watchWith === "artem_solo" ? "Artem watching solo" : ctx.watchWith === "alexa_solo" ? "Alexa watching solo" : "Watching together";
+  // List results carry no runtime. With a time limit, check the top movies' runtimes
+  // (cached detail lookups) so the prompt only offers ones that fit.
+  if (opts.minuteLimit) {
+    const limit = opts.minuteLimit;
+    const head = ranked.slice(0, DISCOVERY_LIMIT + 5);
+    const fits = await Promise.all(
+      pooled(head, TMDB_CONCURRENCY, async (r) => {
+        if (r.type !== "movie") return true;
+        try {
+          const runtime = (await getMovie(r.item.id)).runtime;
+          return !runtime || runtime <= limit;
+        } catch {
+          return true;
+        }
+      }),
+    );
+    ranked = head.filter((_, i) => fits[i]);
+  }
 
-  const contextBlurb = [
-    `Watching: ${watchWithLabel}`,
-    ctx.mediaType && ctx.mediaType !== "any" ? `Type: ${ctx.mediaType === "movie" ? "Movies only" : "TV shows only"}` : null,
-    ctx.energy ? `Energy level: ${ctx.energy}` : null,
-    ctx.moods?.length ? `Genre mood: ${ctx.moods.join(", ")}` : null,
-    ctx.vibe?.length ? `Vibe: ${ctx.vibe.join(", ")}` : null,
-    ctx.veto ? `Hard veto: ${ctx.veto}` : null,
-  ]
-    .filter(Boolean)
-    .join("\n");
-
-  const feedback = ctx.failureReason ? FAILURE_REASON_LABELS[ctx.failureReason] : null;
-
-  return `You recommend movies and TV for Artem and Alexa, a couple deciding what to watch tonight.
-
-TONIGHT:
-${contextBlurb}
-
-ARTEM'S TASTE:
-${tasteBlurb(ratings.filter((r) => r.person === "artem"))}
-
-ALEXA'S TASTE:
-${tasteBlurb(ratings.filter((r) => r.person === "alexa"))}
-
-WATCHLIST (saved titles, random order; ones already seen or rejected tonight are removed):
-${watchlistBlurb}
-
-ALREADY SEEN (never suggest):
-${watchedTitles.slice(0, 150).join(", ") || "None yet."}
-${recentTitles.length ? `\nRECENTLY SUGGESTED (shown on earlier nights; they will be filtered out, so pick something else): ${recentTitles.join(", ")}\n` : ""}${feedback ? `\nFEEDBACK ON THE LAST SET: ${feedback}\n` : ""}
-TASK: Output 4 picks, best first. Only the first 3 that check out will be shown; the 4th is a backup.
-
-Slots: line 1 is "safe", line 2 is "couple", line 3 is "wildcard", line 4 is a backup with whichever slot it fits.
-- safe: most likely to please both, clear fit for tonight
-- couple: best for watching together (if solo: best for that person)
-- wildcard: a stretch that could be a great surprise
-
-Rules:
-- Mix sources: 1-2 from the WATCHLIST (source "watchlist", titleId is its handle like "W7") and the rest new discoveries (source "discovery"). If the watchlist is empty, all discoveries.
-- Discoveries should feel tailored to these two people, not a generic "best of" list. Skip the obvious canon picks unless they fit tonight unusually well.
-- Prefer titles they can stream tonight. Avoid ones marked "not available in US".
-- Discoveries must be real, reasonably well-known titles with their exact original title and release year. Not on the watchlist, not already seen.
-- Respect the media type, vibe, mood, energy, and veto. Don't default to the most famous title on the list; tonight's context matters more.
-- Be specific in whyTonight: tie it to their ratings or tonight's vibe. If taste data is thin, say so.
-- Decide each pick before you write its line. Every line is final and shown to them as-is.
-
-FORMAT: exactly 4 lines, one compact JSON object per line, nothing else (no prose, no code fences, no array):
-{"slot":"safe","source":"watchlist","titleId":"W7","whyTonight":"<1-2 sentences>","whyMiss":"<1 sentence>","artemFit":"great|good|meh|risky","alexaFit":"great|good|meh|risky","watchTogether":true}
-{"slot":"wildcard","source":"discovery","discoveryTitle":"<title>","discoveryYear":2019,"discoveryType":"movie|tv","whyTonight":"...","whyMiss":"...","artemFit":"good","alexaFit":"great","watchTogether":true}`;
+  return ranked
+    .slice(0, DISCOVERY_LIMIT)
+    .map((r, i) => {
+      const date = r.item.release_date || r.item.first_air_date;
+      return {
+        handle: `D${i + 1}`,
+        tmdbId: r.item.id,
+        title: r.item.title ?? r.item.name ?? "Untitled",
+        year: date ? parseInt(date.slice(0, 4)) : null,
+        type: r.type,
+        genres: (r.item.genre_ids ?? []).map((g) => genres.get(g)).filter((g): g is string => !!g),
+        rating: r.item.vote_average,
+        votes: r.item.vote_count,
+        because: r.because,
+      };
+    });
 }

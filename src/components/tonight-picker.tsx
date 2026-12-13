@@ -1,31 +1,39 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { TitleDetailDialog } from "@/components/title-detail";
 import { PROVIDER_KIND_LABEL } from "@/lib/types";
-import type { TonightContext, Recommendation, RecommendationFailureReason, RecommendEvent, RecommendSlot, EnergyLevel, MediaType, WatchWith } from "@/lib/types";
+import type { WatchSessionData, TonightContext, Recommendation, RecommendationFailureReason, RecommendEvent, RecommendSlot, EnergyLevel, MediaType, TimeBudget, WatchWith } from "@/lib/types";
 import { POSTER_BASE } from "@/lib/tmdb";
 import { useTrailer } from "@/lib/use-trailer";
 import { useUser } from "@/components/providers";
 
-const MOODS = ["Comedy", "Drama", "Thriller", "Horror", "Action", "Sci-Fi", "Romance", "Documentary", "Animation"];
-const VIBES = [
+export const MOODS = ["Comedy", "Drama", "Thriller", "Horror", "Action", "Sci-Fi", "Romance", "Documentary", "Animation"];
+export const VIBES = [
   "Date night", "Comfort rewatch", "Deep focus", "Something new",
   "Feel-good", "Mind-bending", "Emotional gut-punch", "Edge of seat",
   "Slow burn", "Visual feast", "Dark & twisted",
 ];
 
-const ENERGY_OPTIONS: { value: EnergyLevel; label: string }[] = [
+export const ENERGY_OPTIONS: { value: EnergyLevel; label: string }[] = [
   { value: "low", label: "Easy" },
   { value: "medium", label: "Medium" },
   { value: "high", label: "Intense" },
 ];
 
-const TYPE_OPTIONS: { value: MediaType; label: string }[] = [
+export const TYPE_OPTIONS: { value: MediaType; label: string }[] = [
   { value: "any", label: "Any" },
   { value: "movie", label: "Movie" },
   { value: "tv", label: "TV Show" },
+];
+
+export const TIME_OPTIONS: { value: TimeBudget; label: string }[] = [
+  { value: "any", label: "No limit" },
+  { value: "short", label: "Under 100 min" },
+  { value: "standard", label: "Under 2h 20" },
+  { value: "episode", label: "One episode" },
 ];
 
 const WATCH_WITH_OPTIONS: { value: WatchWith; label: string }[] = [
@@ -103,12 +111,21 @@ function recentPayload() {
   return { recentTmdbIds: recent.map((r) => r.id), recentTitles: recent.map((r) => r.title ?? "").filter(Boolean) };
 }
 
-const defaultContext: TonightContext = { energy: null, moods: [], mediaType: "any", vibe: [], watchWith: "together", veto: "" };
+const defaultContext: TonightContext = { energy: null, moods: [], mediaType: "any", vibe: [], watchWith: "together", veto: "", time: "any" };
 
-export function TonightPicker() {
+interface SessionMode {
+  code: string;
+  ctx: TonightContext;
+  onChangeAnswers: () => void;
+}
+
+export function TonightPicker({ session }: { session?: SessionMode } = {}) {
   const { colors, accent } = useUser();
-  const [ctx, setCtx] = useState<TonightContext>(defaultContext);
+  const router = useRouter();
+  const [ctx, setCtx] = useState<TonightContext>(session?.ctx ?? defaultContext);
   const [picks, setPicks] = useState<Recommendation[] | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [joinCode, setJoinCode] = useState("");
   // Titles turned down this session. Never sent again until "Start over"; nothing is saved to the watchlist.
   const [sessionExcluded, setSessionExcluded] = useState<number[]>([]);
   const [keptIds, setKeptIds] = useState<string[]>([]);
@@ -123,6 +140,32 @@ export function TonightPicker() {
   }
   function toggleVibe(v: string) {
     setCtx((c) => ({ ...c, vibe: c.vibe.includes(v) ? c.vibe.filter((x) => x !== v) : [...c.vibe, v] }));
+  }
+
+  /** Read NDJSON pick events from /api/recommend. Returns how many picks arrived. */
+  async function readPicks(res: Response) {
+    let received = 0;
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) buffer += value;
+      const lines = buffer.split("\n");
+      buffer = done ? "" : lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line) as RecommendEvent;
+        if (event.type === "pick") {
+          received++;
+          rememberPick(event.pick.title.tmdbId, event.pick.title.title);
+          setPicks((current) => [...(current ?? []), event.pick]);
+        } else if (event.type === "error") {
+          throw new Error(event.error);
+        }
+      }
+      if (done) break;
+    }
+    return received;
   }
 
   async function findPicks(failureReason?: RecommendationFailureReason) {
@@ -146,36 +189,86 @@ export function TonightPicker() {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error ?? "Something went wrong");
       }
-      if (failureReason) {
-          setKeptIds([]);
-      }
-      // NDJSON: one event per line, picks arrive as soon as each one is ready.
-      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (value) buffer += value;
-        const lines = buffer.split("\n");
-        buffer = done ? "" : lines.pop() ?? "";
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const event = JSON.parse(line) as RecommendEvent;
-          if (event.type === "pick") {
-            received++;
-            rememberPick(event.pick.title.tmdbId, event.pick.title.title);
-            setPicks((current) => [...(current ?? []), event.pick]);
-          } else if (event.type === "error") {
-            throw new Error(event.error);
-          }
-        }
-        if (done) break;
-      }
+      if (failureReason) setKeptIds([]);
+      received = await readPicks(res);
       if (received === 0) throw new Error("No picks came back. Try again or loosen tonight's filters.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
       if (received === 0) setPicks(failureReason ? [] : null);
     } finally {
       setLoading(false);
+    }
+  }
+
+  // Two-phone mode: the first phone to ask generates (and saves) the picks; the other follows along.
+  const sessionCode = session?.code;
+  useEffect(() => {
+    if (!sessionCode) return;
+    let cancelled = false;
+    const abort = new AbortController();
+    const code = sessionCode;
+    async function start() {
+      setLoading(true);
+      setError(null);
+      setPicks(null);
+      try {
+        const res = await fetch("/api/recommend", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionCode: code, ...recentPayload() }),
+          signal: abort.signal,
+        });
+        if (res.ok && res.body) {
+          const received = await readPicks(res);
+          if (received === 0) throw new Error("No picks came back. Try again.");
+          return;
+        }
+        if (res.status !== 409) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error ?? "Something went wrong");
+        }
+        // The other phone is generating: show its picks as they're saved.
+        for (;;) {
+          if (cancelled) return;
+          const r = await fetch(`/api/sessions/${code}`, { cache: "no-store", signal: abort.signal });
+          if (!r.ok) throw new Error("This session has expired.");
+          const { session: s } = (await r.json()) as { session: WatchSessionData };
+          setPicks(s.picks.length ? s.picks : null);
+          if (s.status === "ready") {
+            s.picks.forEach((p) => rememberPick(p.title.tmdbId, p.title.title));
+            return;
+          }
+          if (s.status === "error") throw new Error("Couldn't find picks. Try again.");
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Something went wrong");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void start();
+    return () => {
+      cancelled = true;
+      abort.abort();
+    };
+  }, [sessionCode]);
+
+  async function startTwoPhone() {
+    setStarting(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mediaType: ctx.mediaType, time: ctx.time ?? "any" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Could not start");
+      router.push(`/together/${data.session.code}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not start");
+      setStarting(false);
     }
   }
 
@@ -192,6 +285,10 @@ export function TonightPicker() {
   }
 
   function resetFlow() {
+    if (session) {
+      session.onChangeAnswers();
+      return;
+    }
     setPicks(null);
     setSessionExcluded([]);
     setKeptIds([]);
@@ -204,13 +301,13 @@ export function TonightPicker() {
   return (
     <div className="mx-auto max-w-lg px-4 py-6 space-y-6">
       <div>
-        <h1 className="text-balance text-2xl font-semibold">Tonight</h1>
-        <p className="text-sm text-zinc-400 mt-0.5">What are we watching?</p>
+        <h1 className="text-balance text-2xl font-semibold">{session ? "Tonight, together" : "Tonight"}</h1>
+        <p className="text-sm text-zinc-400 mt-0.5">{session ? `Session ${session.code} · picks for both of you` : "What are we watching?"}</p>
       </div>
 
-      {picks === null && !loading && !finalPick && <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-5 space-y-5">
+      {!session && picks === null && !loading && !finalPick && <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-5 space-y-5">
         <div>
-          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Who's watching</span>
+          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Who&apos;s watching</span>
           <div className="mt-2 flex gap-2">
             {WATCH_WITH_OPTIONS.map(({ value, label }) => (
               <Chip key={value} active={ctx.watchWith === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, watchWith: value }))}>{label}</Chip>
@@ -222,6 +319,14 @@ export function TonightPicker() {
           <div className="mt-2 flex gap-2">
             {TYPE_OPTIONS.map(({ value, label }) => (
               <Chip key={value} active={ctx.mediaType === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, mediaType: value }))}>{label}</Chip>
+            ))}
+          </div>
+        </div>
+        <div>
+          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Time</span>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {TIME_OPTIONS.map(({ value, label }) => (
+              <Chip key={value} active={(ctx.time ?? "any") === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, time: value, mediaType: value === "episode" ? "tv" : c.mediaType }))}>{label}</Chip>
             ))}
           </div>
         </div>
@@ -254,12 +359,56 @@ export function TonightPicker() {
         />
       </div>}
 
-      {picks === null && !loading && !finalPick && (
-        <button
-          onClick={() => findPicks()}
-          className="w-full rounded-full a-bg py-3.5 text-[15px] font-semibold text-black hover:opacity-90 cursor-pointer"
-        >
-          Find three picks
+      {!session && picks === null && !loading && !finalPick && (
+        <div className="space-y-3">
+          <button
+            onClick={() => findPicks()}
+            className="w-full rounded-full a-bg py-3.5 text-[15px] font-semibold text-black hover:opacity-90 cursor-pointer"
+          >
+            Find three picks
+          </button>
+          {ctx.watchWith === "together" && (
+            <div className="rounded-[20px] border border-white/8 bg-zinc-900 p-4 space-y-3">
+              <div>
+                <p className="text-sm font-medium text-zinc-200">Answer on two phones</p>
+                <p className="mt-0.5 text-pretty text-xs text-zinc-500">Each of you picks your own mood and vetoes; the picks fit both. Type and time above are shared.</p>
+              </div>
+              <button
+                type="button"
+                onClick={startTwoPhone}
+                disabled={starting}
+                className="w-full rounded-full border border-white/10 bg-white/5 py-3 text-sm font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+              >
+                {starting ? "Starting..." : "Start a two-phone session"}
+              </button>
+              <form
+                className="flex gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const code = joinCode.trim().toUpperCase();
+                  if (code.length === 4) router.push(`/together/${code}`);
+                }}
+              >
+                <input
+                  value={joinCode}
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4))}
+                  placeholder="Join with code"
+                  aria-label="Session code"
+                  autoCapitalize="characters"
+                  className="min-w-0 flex-1 rounded-full border border-white/8 bg-white/5 px-4 py-2.5 text-sm tracking-widest text-zinc-100 placeholder:tracking-normal placeholder:text-zinc-600 outline-none focus:a-border-50"
+                />
+                <button type="submit" disabled={joinCode.length !== 4} className="rounded-full border border-white/10 px-4 text-sm text-zinc-200 hover:bg-white/5 disabled:opacity-40 cursor-pointer">
+                  Join
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {session && !loading && !finalPick && (!picks || picks.length === 0) && error && (
+        <button type="button" onClick={session.onChangeAnswers} className="w-full rounded-full border border-white/10 py-3 text-sm text-zinc-200 hover:bg-white/5 cursor-pointer">
+          Back to our answers
         </button>
       )}
 
@@ -655,7 +804,7 @@ function RatingRow({ person, color, score, onScore }: {
   );
 }
 
-function Chip({ active, accent, onClick, children }: { active: boolean; accent: string; onClick: () => void; children: React.ReactNode }) {
+export function Chip({ active, accent, onClick, children }: { active: boolean; accent: string; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
       onClick={onClick}

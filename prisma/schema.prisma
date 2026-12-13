@@ -78,3 +78,21 @@ model Rating {
 
   @@unique([titleId, person])
 }
+
+// Two-phone "Tonight": each person answers on their own phone, joined by a short code.
+// status: "waiting" | "generating" | "ready" | "error"
+model WatchSession {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  mediaType String   @default("any")
+  time      String   @default("any")
+  artem     Json?
+  alexa     Json?
+  picks     Json     @default("[]")
+  status    String   @default("waiting")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([expiresAt])
+}
