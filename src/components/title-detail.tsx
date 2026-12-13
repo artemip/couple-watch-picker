@@ -97,7 +97,7 @@ export function TitleDetailDialog({
       }}
       className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none border-0 bg-transparent p-0 text-zinc-100 open:flex sm:items-center sm:justify-center sm:p-4 backdrop:bg-black/70"
     >
-      <div className="flex h-dvh w-full flex-col bg-zinc-950 sm:h-auto sm:max-h-[90vh] sm:max-w-lg sm:rounded-3xl sm:border sm:border-white/10 sm:bg-zinc-900">
+      <div className="flex h-dvh w-full flex-col bg-zinc-950 sm:h-auto sm:max-h-[90vh] sm:max-w-lg sm:rounded-[24px] sm:border sm:border-white/10 sm:bg-zinc-900">
         <header className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5 sm:pt-4">
           <p className="text-sm font-medium text-zinc-400">Details</p>
           <button

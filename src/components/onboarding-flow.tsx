@@ -153,7 +153,7 @@ export function OnboardingFlow() {
         </p>
         <a
           href="/"
-          className="inline-block rounded-[50px] a-bg px-6 py-3 text-sm font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] cursor-pointer"
+          className="inline-block rounded-full a-bg px-6 py-3 text-sm font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] cursor-pointer"
         >
           Go to Tonight
         </a>
@@ -183,7 +183,7 @@ export function OnboardingFlow() {
       {/* Movie card */}
       <div className="rounded-[24px] border border-white/8 bg-zinc-900 overflow-hidden">
         <div className="flex gap-4 p-4">
-          <div className="shrink-0 w-28 h-[168px] rounded-[8px] overflow-hidden bg-zinc-800">
+          <div className="shrink-0 w-28 h-[168px] rounded-lg overflow-hidden bg-zinc-800">
             {title.posterPath ? (
               <Image
                 src={`${POSTER_BASE}${title.posterPath}`}
@@ -306,8 +306,8 @@ function RatingRow({
               key={opt.value}
               onClick={() => onScore(opt.value)}
               className={active
-                ? "flex-1 rounded-[16px] border py-2.5 text-center transition-all active:scale-95 cursor-pointer"
-                : "flex-1 rounded-[16px] border border-white/10 bg-white/5 hover:border-white/20 py-2.5 text-center transition-all active:scale-95 cursor-pointer"
+                ? "flex-1 rounded-2xl border py-2.5 text-center transition-all active:scale-95 cursor-pointer"
+                : "flex-1 rounded-2xl border border-white/10 bg-white/5 hover:border-white/20 py-2.5 text-center transition-all active:scale-95 cursor-pointer"
               }
               style={
                 active
@@ -330,7 +330,7 @@ function RatingRow({
           placeholder={`${person}'s quick note (optional)`}
           value={note}
           onChange={(e) => onNote(e.target.value)}
-          className="w-full rounded-[50px] border border-white/8 bg-white/5 px-4 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 transition-colors"
+          className="w-full rounded-full border border-white/8 bg-white/5 px-4 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 transition-colors"
         />
       )}
     </div>

@@ -102,26 +102,26 @@ export function WatchlistClient({ initialEntries, dbError }: Props) {
         </div>
         <button
           onClick={() => setSearchOpen(true)}
-          className="flex items-center gap-2 rounded-[50px] a-bg px-5 py-2.5 text-[13px] font-semibold text-black transition-all hover:opacity-90 active:scale-95 cursor-pointer"
+          className="flex items-center gap-2 rounded-full a-bg px-5 py-2.5 text-[13px] font-semibold text-black transition-all hover:opacity-90 active:scale-95 cursor-pointer"
         >
           <span>+</span> Add
         </button>
       </div>
 
       {dbError && (
-        <div className="rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400 mb-4">
+        <div className="rounded-lg border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400 mb-4">
           Database not connected — set up your env vars in <code>.env.local</code> and run{" "}
           <code>npx prisma migrate dev</code>.
         </div>
       )}
 
       {/* Filter tabs */}
-      <div className="flex gap-1 rounded-[50px] bg-zinc-900 p-1 mb-4">
+      <div className="flex gap-1 rounded-full bg-zinc-900 p-1 mb-4">
         {FILTER_TABS.map(({ value, label }) => (
           <button
             key={value}
             onClick={() => setFilter(value)}
-            className={`flex-1 rounded-[50px] py-2.5 text-xs font-medium transition-colors ${
+            className={`flex-1 rounded-full py-2.5 text-xs font-medium transition-colors ${
               filter === value
                 ? "bg-zinc-700 text-zinc-50"
                 : "text-zinc-500 hover:text-zinc-300"
@@ -145,14 +145,14 @@ export function WatchlistClient({ initialEntries, dbError }: Props) {
             return (
               <div
                 key={item.title.id}
-                className="flex items-center gap-3 rounded-[16px] border p-3 cursor-pointer active:scale-[0.99] transition-transform"
+                className="flex items-center gap-3 rounded-2xl border p-3 cursor-pointer active:scale-[0.99] transition-transform"
                 style={{
                   borderColor: hexAlpha(personColor, 0.2),
                   backgroundColor: hexAlpha(personColor, 0.06),
                 }}
                 onClick={() => entry && setDetailEntry(entry)}
               >
-                <div className="shrink-0 w-16 h-24 rounded-[8px] overflow-hidden bg-zinc-800">
+                <div className="shrink-0 w-16 h-24 rounded-lg overflow-hidden bg-zinc-800">
                   {item.title.posterPath ? (
                     <Image
                       src={`${POSTER_BASE}${item.title.posterPath}`}
@@ -194,10 +194,10 @@ export function WatchlistClient({ initialEntries, dbError }: Props) {
           {filtered.map((entry) => (
             <div
               key={entry.id}
-              className="flex items-center gap-3 rounded-[16px] border border-white/8 bg-zinc-900 p-3 cursor-pointer active:scale-[0.99] transition-transform hover:bg-zinc-800/50"
+              className="flex items-center gap-3 rounded-2xl border border-white/8 bg-zinc-900 p-3 cursor-pointer active:scale-[0.99] transition-transform hover:bg-zinc-800/50"
               onClick={() => setDetailEntry(entry)}
             >
-              <div className="shrink-0 w-16 h-24 rounded-[8px] overflow-hidden bg-zinc-800">
+              <div className="shrink-0 w-16 h-24 rounded-lg overflow-hidden bg-zinc-800">
                 {entry.title.posterPath ? (
                   <Image
                     src={`${POSTER_BASE}${entry.title.posterPath}`}
@@ -391,8 +391,8 @@ function RatingRow({ person, color, score, onScore }: {
               key={opt.value}
               onClick={() => onScore(opt.value)}
               className={active
-                ? "flex-1 rounded-[16px] border py-3 text-center transition-all active:scale-95 cursor-pointer"
-                : "flex-1 rounded-[16px] border border-white/10 bg-white/5 hover:border-white/20 py-3 text-center transition-all active:scale-95 cursor-pointer"
+                ? "flex-1 rounded-2xl border py-3 text-center transition-all active:scale-95 cursor-pointer"
+                : "flex-1 rounded-2xl border border-white/10 bg-white/5 hover:border-white/20 py-3 text-center transition-all active:scale-95 cursor-pointer"
               }
               style={active ? { borderColor: hexAlpha(color, 0.5), backgroundColor: hexAlpha(color, 0.15) } : undefined}
             >

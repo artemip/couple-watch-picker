@@ -30,10 +30,10 @@ export const TYPE_OPTIONS: { value: MediaType; label: string }[] = [
 ];
 
 export const TIME_OPTIONS: { value: TimeBudget; label: string }[] = [
-  { value: "any", label: "No limit" },
-  { value: "short", label: "Under 100 min" },
-  { value: "standard", label: "Under 2h 20" },
-  { value: "episode", label: "One episode" },
+  { value: "any", label: "Any length" },
+  { value: "short", label: "≤ 100 min" },
+  { value: "standard", label: "≤ 2h 20" },
+  { value: "episode", label: "1 episode" },
 ];
 
 const WATCH_WITH_OPTIONS: { value: WatchWith; label: string }[] = [
@@ -126,6 +126,9 @@ export function TonightPicker({ session }: { session?: SessionMode } = {}) {
   const [picks, setPicks] = useState<Recommendation[] | null>(null);
   const [starting, setStarting] = useState(false);
   const [joinCode, setJoinCode] = useState("");
+  const [showMood, setShowMood] = useState(false);
+  const [showTwoPhone, setShowTwoPhone] = useState(false);
+  const moodCount = (ctx.energy ? 1 : 0) + ctx.moods.length + ctx.vibe.length + (ctx.veto.trim() ? 1 : 0);
   // Titles turned down this session. Never sent again until "Start over"; nothing is saved to the watchlist.
   const [sessionExcluded, setSessionExcluded] = useState<number[]>([]);
   const [keptIds, setKeptIds] = useState<string[]>([]);
@@ -305,58 +308,48 @@ export function TonightPicker({ session }: { session?: SessionMode } = {}) {
         <p className="text-sm text-zinc-400 mt-0.5">{session ? `Session ${session.code} · picks for both of you` : "What are we watching?"}</p>
       </div>
 
-      {!session && picks === null && !loading && !finalPick && <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-5 space-y-5">
-        <div>
-          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Who&apos;s watching</span>
-          <div className="mt-2 flex gap-2">
-            {WATCH_WITH_OPTIONS.map(({ value, label }) => (
-              <Chip key={value} active={ctx.watchWith === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, watchWith: value }))}>{label}</Chip>
-            ))}
-          </div>
+      {!session && picks === null && !loading && !finalPick && <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-4 space-y-3">
+        <Segmented label="Who" options={WATCH_WITH_OPTIONS} value={ctx.watchWith} onChange={(v) => setCtx((c) => ({ ...c, watchWith: v }))} />
+        <Segmented label="Type" options={TYPE_OPTIONS} value={ctx.mediaType} onChange={(v) => setCtx((c) => ({ ...c, mediaType: v, time: v === "movie" && c.time === "episode" ? "any" : c.time }))} />
+        <Segmented label="Time" options={TIME_OPTIONS} value={ctx.time ?? "any"} onChange={(v) => setCtx((c) => ({ ...c, time: v, mediaType: v === "episode" ? "tv" : c.mediaType }))} />
+
+        <div className="border-t border-white/6 pt-3">
+          <button
+            type="button"
+            onClick={() => setShowMood((v) => !v)}
+            aria-expanded={showMood}
+            className="flex w-full items-center justify-between text-left text-sm text-zinc-300 hover:text-zinc-100 cursor-pointer"
+          >
+            <span>
+              Mood and vetoes
+              <span className="ml-2 text-zinc-500">{moodCount ? `${moodCount} set` : "optional"}</span>
+            </span>
+            <span aria-hidden className={`text-zinc-500 transition-transform ${showMood ? "rotate-180" : ""}`}>⌄</span>
+          </button>
+          {showMood && (
+            <div className="mt-4 space-y-4">
+              <ChipGroup label="Energy">
+                {ENERGY_OPTIONS.map(({ value, label }) => (
+                  <Chip key={value} active={ctx.energy === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, energy: c.energy === value ? null : value }))}>{label}</Chip>
+                ))}
+              </ChipGroup>
+              <ChipGroup label="Mood">
+                {MOODS.map((m) => <Chip key={m} active={ctx.moods.includes(m)} accent={accent} onClick={() => toggleMood(m)}>{m}</Chip>)}
+              </ChipGroup>
+              <ChipGroup label="Vibe">
+                {VIBES.map((v) => <Chip key={v} active={ctx.vibe.includes(v)} accent={accent} onClick={() => toggleVibe(v)}>{v}</Chip>)}
+              </ChipGroup>
+              <input
+                type="text"
+                placeholder="Hard veto tonight (eg. nothing bleak)"
+                aria-label="Hard veto tonight"
+                value={ctx.veto}
+                onChange={(e) => setCtx((c) => ({ ...c, veto: e.target.value }))}
+                className="w-full rounded-full border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 transition-colors"
+              />
+            </div>
+          )}
         </div>
-        <div>
-          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Type</span>
-          <div className="mt-2 flex gap-2">
-            {TYPE_OPTIONS.map(({ value, label }) => (
-              <Chip key={value} active={ctx.mediaType === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, mediaType: value }))}>{label}</Chip>
-            ))}
-          </div>
-        </div>
-        <div>
-          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Time</span>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {TIME_OPTIONS.map(({ value, label }) => (
-              <Chip key={value} active={(ctx.time ?? "any") === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, time: value, mediaType: value === "episode" ? "tv" : c.mediaType }))}>{label}</Chip>
-            ))}
-          </div>
-        </div>
-        <div>
-          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Energy</span>
-          <div className="mt-2 flex gap-2">
-            {ENERGY_OPTIONS.map(({ value, label }) => (
-              <Chip key={value} active={ctx.energy === value} accent={accent} onClick={() => setCtx((c) => ({ ...c, energy: c.energy === value ? null : value }))}>{label}</Chip>
-            ))}
-          </div>
-        </div>
-        <div>
-          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Mood</span>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {MOODS.map((m) => <Chip key={m} active={ctx.moods.includes(m)} accent={accent} onClick={() => toggleMood(m)}>{m}</Chip>)}
-          </div>
-        </div>
-        <div>
-          <span className="text-[11px] font-medium text-zinc-500 uppercase tracking-widest">Vibe</span>
-          <div className="mt-2 flex flex-wrap gap-2">
-            {VIBES.map((v) => <Chip key={v} active={ctx.vibe.includes(v)} accent={accent} onClick={() => toggleVibe(v)}>{v}</Chip>)}
-          </div>
-        </div>
-        <input
-          type="text"
-          placeholder="Hard veto tonight (eg. nothing bleak)"
-          value={ctx.veto}
-          onChange={(e) => setCtx((c) => ({ ...c, veto: e.target.value }))}
-          className="w-full rounded-[50px] border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 transition-colors"
-        />
       </div>}
 
       {!session && picks === null && !loading && !finalPick && (
@@ -367,8 +360,13 @@ export function TonightPicker({ session }: { session?: SessionMode } = {}) {
           >
             Find three picks
           </button>
-          {ctx.watchWith === "together" && (
-            <div className="rounded-[20px] border border-white/8 bg-zinc-900 p-4 space-y-3">
+          {ctx.watchWith === "together" && !showTwoPhone && (
+            <button type="button" onClick={() => setShowTwoPhone(true)} className="w-full py-2 text-sm text-zinc-500 hover:text-zinc-300 cursor-pointer">
+              Answering on two phones?
+            </button>
+          )}
+          {ctx.watchWith === "together" && showTwoPhone && (
+            <div className="rounded-[24px] border border-white/8 bg-zinc-900 p-4 space-y-3">
               <div>
                 <p className="text-sm font-medium text-zinc-200">Answer on two phones</p>
                 <p className="mt-0.5 text-pretty text-xs text-zinc-500">Each of you picks your own mood and vetoes; the picks fit both. Type and time above are shared.</p>
@@ -412,7 +410,7 @@ export function TonightPicker({ session }: { session?: SessionMode } = {}) {
         </button>
       )}
 
-      {error && <div className="rounded-[16px] border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400">{error}</div>}
+      {error && <div className="rounded-2xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400">{error}</div>}
 
       {!finalPick && picks && picks.length > 0 && (
         <div className="space-y-4">
@@ -423,7 +421,7 @@ export function TonightPicker({ session }: { session?: SessionMode } = {}) {
             <p className="mt-1 text-pretty text-sm text-zinc-500">
               {picks.length === 2
                 ? "Choose one, or remove the title that fits less."
-                : "Watch a trailer first. Keep promising titles or remove one to narrow the choice."}
+                : "Tap a card for the full reasoning. Keep the good ones, drop the rest."}
             </p>
           </div>
           {picks.map((pick) => (
@@ -486,7 +484,7 @@ export function TonightPicker({ session }: { session?: SessionMode } = {}) {
       {loading && (
         <div className="space-y-4" aria-label="Finding three recommendations" aria-busy="true">
           {!picks?.length && <div className="h-5 w-40 animate-pulse rounded bg-white/5" />}
-          {[...Array(Math.max(0, 3 - (picks?.length ?? 0)))].map((_, i) => <div key={i} className="h-64 animate-pulse rounded-[24px] border border-white/8 bg-zinc-900" />)}
+          {[...Array(Math.max(0, 3 - (picks?.length ?? 0)))].map((_, i) => <div key={i} className="h-44 animate-pulse rounded-[24px] border border-white/8 bg-zinc-900" />)}
         </div>
       )}
 
@@ -531,6 +529,7 @@ function RecommendCard({ pick, colors, accent, comparing, kept, onKeep, onReject
     type: pick.title.type,
     knownKey: pick.trailerKey,
   });
+  const [open, setOpen] = useState(false);
 
   const slotColor =
     meta.colorKey === "artem" ? colors.artem :
@@ -543,77 +542,116 @@ function RecommendCard({ pick, colors, accent, comparing, kept, onKeep, onReject
       className="rounded-[24px] border overflow-hidden"
       style={{ borderColor: hexAlpha(slotColor, kept ? 0.55 : 0.2), backgroundColor: hexAlpha(slotColor, kept ? 0.11 : 0.06) }}
     >
-      <div className="flex gap-4 p-4">
-        <div className="h-36 w-24 shrink-0 overflow-hidden rounded-lg bg-zinc-800">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full gap-3.5 p-4 text-left cursor-pointer"
+      >
+        <div className="h-24 w-16 shrink-0 overflow-hidden rounded-lg bg-zinc-800">
           {pick.title.posterPath
-            ? <Image src={`${POSTER_BASE}${pick.title.posterPath}`} alt={pick.title.title} width={96} height={144} className="object-cover w-full h-full" />
-            : <div className="w-full h-full flex items-center justify-center text-zinc-600 text-xs">No poster</div>}
+            ? <Image src={`${POSTER_BASE}${pick.title.posterPath}`} alt="" width={64} height={96} className="h-full w-full object-cover" />
+            : <div className="flex h-full w-full items-center justify-center text-[10px] text-zinc-600">No poster</div>}
         </div>
-        <div className="flex-1 min-w-0 space-y-2">
-          <div>
-            <span className="text-[10px] font-semibold uppercase" style={{ color: slotColor }}>
-              {meta.label}
-              {isDiscovery && <span className="ml-1.5 text-[9px] font-medium text-zinc-500 normal-case">· New find</span>}
-            </span>
-            <h3 className="text-balance text-[15px] font-semibold text-zinc-50 leading-tight mt-0.5">
-              {pick.title.title}
-              {pick.title.year && <span className="font-normal text-zinc-500 ml-1.5 text-sm">{pick.title.year}</span>}
-            </h3>
-          </div>
-          {pick.title.genres.length > 0 && (
-            <div className="flex gap-1.5 flex-wrap">
-              {pick.title.genres.slice(0, 3).map((g) => <span key={g} className="rounded-full bg-white/5 px-2 py-0.5 text-[10px] text-zinc-400">{g}</span>)}
-              {pick.title.runtime && <span className="text-[10px] text-zinc-600">{pick.title.runtime} min</span>}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: slotColor }}>
+                {meta.label}
+                {isDiscovery && <span className="ml-1.5 font-medium normal-case tracking-normal text-zinc-500">· New find</span>}
+              </span>
+              <h3 className="mt-0.5 text-balance text-[15px] font-semibold leading-tight text-zinc-50">
+                {pick.title.title}
+                {pick.title.year && <span className="ml-1.5 text-sm font-normal text-zinc-500">{pick.title.year}</span>}
+              </h3>
             </div>
-          )}
-          <p className="text-pretty text-[12px] text-zinc-400">
+            <ScoreBadge rating={pick.tmdbRating} />
+          </div>
+          <p className="mt-1 truncate text-[12px] text-zinc-500">
+            {[pick.title.runtime ? `${pick.title.runtime} min` : null, ...pick.title.genres.slice(0, 2)].filter(Boolean).join(" · ")}
+          </p>
+          <p className="truncate text-[12px] text-zinc-400">
             {pick.providerKind
               ? `${PROVIDER_KIND_LABEL[pick.providerKind]} ${pick.providers.slice(0, 2).join(" · ")}`
               : "Not available in the US right now"}
           </p>
+          <p className={`mt-1.5 text-pretty text-[13px] leading-snug text-zinc-300 ${open ? "" : "line-clamp-2"}`}>{pick.whyTonight}</p>
         </div>
-      </div>
-      <div className="space-y-3 border-t border-white/6 px-4 py-4">
-        <button
-          type="button"
-          onClick={openTrailer}
-          disabled={trailerLoading}
-          className="w-full rounded-full a-bg py-3 text-sm font-semibold text-black hover:opacity-90 disabled:cursor-wait disabled:opacity-50 cursor-pointer"
-        >
-          {trailerLoading ? "Finding trailer..." : "Watch trailer ↗"}
-        </button>
-        {trailerError && <p className="text-center text-xs text-red-400" role="status">{trailerError}</p>}
+      </button>
 
-        <div className="flex items-center justify-between gap-3 text-sm">
-          <p className="text-zinc-300 tabular-nums">
-            {pick.tmdbRating !== null
-              ? `${pick.tmdbRating.toFixed(1)} on TMDB · ${formatRatingCount(pick.tmdbRatingCount)} ratings`
-              : "No TMDB rating yet"}
-          </p>
-          <button type="button" onClick={onOpenDetails} className="shrink-0 text-zinc-500 hover:text-zinc-200 cursor-pointer">
-            Details
-          </button>
-        </div>
-
-        <details className="rounded-2xl bg-black/10 px-3 py-2.5">
-          <summary className="cursor-pointer text-sm font-medium text-zinc-300">Why it fits tonight</summary>
-          <div className="mt-2 space-y-2">
-            <p className="text-pretty text-[13px] leading-relaxed text-zinc-300">{pick.whyTonight}</p>
-            <p className="text-pretty text-[13px] leading-relaxed text-zinc-500">Watch out: {pick.whyMiss}</p>
-            <div className="flex gap-3 text-[11px]">
-              <span><span className="text-zinc-500">Artem </span><span className={FIT_COLORS[pick.artemFit]}>{FIT_ICONS[pick.artemFit]}</span></span>
-              <span><span className="text-zinc-500">Alexa </span><span className={FIT_COLORS[pick.alexaFit]}>{FIT_ICONS[pick.alexaFit]}</span></span>
-            </div>
+      {open && (
+        <div className="space-y-3 px-4 pb-4 -mt-1">
+          <p className="text-pretty text-[13px] leading-snug text-zinc-500">Watch out: {pick.whyMiss}</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px]">
+            <span><span className="text-zinc-500">Artem </span><span className={FIT_COLORS[pick.artemFit]}>{FIT_ICONS[pick.artemFit]}</span></span>
+            <span><span className="text-zinc-500">Alexa </span><span className={FIT_COLORS[pick.alexaFit]}>{FIT_ICONS[pick.alexaFit]}</span></span>
+            {pick.tmdbRating !== null && <span className="text-zinc-500 tabular-nums">{formatRatingCount(pick.tmdbRatingCount)} TMDB ratings</span>}
           </div>
-        </details>
-      </div>
-      <div className="flex border-t border-white/6 divide-x divide-white/6">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 whitespace-nowrap text-sm">
+            <button type="button" onClick={onOpenDetails} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">Details</button>
+            {pick.watchUrl && <a href={pick.watchUrl} target="_blank" rel="noreferrer" className="text-zinc-400 hover:text-zinc-100">Where to watch ↗</a>}
+            <button type="button" onClick={onAlreadyWatched} className="text-zinc-400 hover:text-zinc-100 cursor-pointer">Already watched</button>
+          </div>
+        </div>
+      )}
+      {trailerError && <p className="px-4 pb-3 text-xs text-red-400" role="status">{trailerError}</p>}
+
+      <div className="flex divide-x divide-white/6 border-t border-white/6">
+        <ActionBtn onClick={openTrailer} className="a-text">{trailerLoading ? "Finding..." : "Trailer ↗"}</ActionBtn>
         <ActionBtn onClick={comparing ? onChoose : onKeep} className={kept ? "a-text" : "text-zinc-200"}>
-          {comparing ? "Choose this" : kept ? "Kept" : "Keep"}
+          {comparing ? "Choose this" : kept ? "Kept ✓" : "Keep"}
         </ActionBtn>
         <ActionBtn onClick={onReject}>Not tonight</ActionBtn>
-        <ActionBtn onClick={onAlreadyWatched}>Already watched</ActionBtn>
       </div>
+    </div>
+  );
+}
+
+/** TMDB score, tinted by how strong it is. Picks are ranked on this. */
+function ScoreBadge({ rating }: { rating: number | null }) {
+  if (rating === null) return <span className="shrink-0 rounded-lg bg-white/5 px-1.5 py-0.5 text-[11px] text-zinc-500">New</span>;
+  const tone = rating >= 7.8 ? "bg-emerald-400/15 text-emerald-300" : rating >= 7 ? "bg-white/10 text-zinc-100" : "bg-white/5 text-zinc-400";
+  return (
+    <span className={`shrink-0 rounded-lg px-1.5 py-0.5 text-[13px] font-semibold tabular-nums ${tone}`} title="TMDB score">
+      {rating.toFixed(1)}
+    </span>
+  );
+}
+
+function Segmented<T extends string>({ label, options, value, onChange }: {
+  label: string;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div>
+      <span className="text-[11px] font-medium uppercase tracking-widest text-zinc-500">{label}</span>
+      <div role="radiogroup" aria-label={label} className="mt-1.5 flex rounded-full bg-white/5 p-1">
+        {options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={value === o.value}
+            onClick={() => onChange(o.value)}
+            className={`min-w-0 flex-1 truncate rounded-full px-1.5 py-2 text-[12px] font-medium transition-colors cursor-pointer ${
+              value === o.value ? "a-bg text-black" : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ChipGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <span className="text-[11px] font-medium uppercase tracking-widest text-zinc-500">{label}</span>
+      <div className="mt-2 flex flex-wrap gap-2">{children}</div>
     </div>
   );
 }
@@ -651,7 +689,7 @@ function FinalChoice({ pick, onOpenDetails, onReject, onStartOver }: {
         </p>
       </div>
       {pick.title.posterPath && (
-        <div className="mx-auto h-60 w-40 overflow-hidden rounded-xl bg-zinc-800">
+        <div className="mx-auto h-60 w-40 overflow-hidden rounded-lg bg-zinc-800">
           <Image src={`${POSTER_BASE}${pick.title.posterPath}`} alt={pick.title.title} width={160} height={240} className="h-full w-full object-cover" />
         </div>
       )}
@@ -736,7 +774,7 @@ function RatingModal({ pick, colors, onClose, onSubmit }: {
         <div className="p-5 space-y-4">
           <div className="flex items-center gap-4">
             {pick.title.posterPath && (
-              <div className="shrink-0 w-16 h-24 rounded-[8px] overflow-hidden bg-zinc-800">
+              <div className="shrink-0 w-16 h-24 rounded-lg overflow-hidden bg-zinc-800">
                 <Image src={`${POSTER_BASE}${pick.title.posterPath}`} alt={pick.title.title} width={64} height={96} className="object-cover w-full h-full" />
               </div>
             )}
@@ -754,7 +792,7 @@ function RatingModal({ pick, colors, onClose, onSubmit }: {
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             rows={2}
-            className="w-full rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 transition-colors resize-none"
+            className="w-full rounded-2xl border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 transition-colors resize-none"
           />
         </div>
         <div className="flex border-t border-white/6 divide-x divide-white/6">
@@ -789,8 +827,8 @@ function RatingRow({ person, color, score, onScore }: {
               key={opt.value}
               onClick={() => onScore(opt.value)}
               className={active
-                ? "flex-1 rounded-[16px] border py-3 text-center transition-all active:scale-95 cursor-pointer"
-                : "flex-1 rounded-[16px] border border-white/10 bg-white/5 hover:border-white/20 py-3 text-center transition-all active:scale-95 cursor-pointer"
+                ? "flex-1 rounded-2xl border py-3 text-center transition-all active:scale-95 cursor-pointer"
+                : "flex-1 rounded-2xl border border-white/10 bg-white/5 hover:border-white/20 py-3 text-center transition-all active:scale-95 cursor-pointer"
               }
               style={active ? { borderColor: hexAlpha(color, 0.5), backgroundColor: hexAlpha(color, 0.15) } : undefined}
             >

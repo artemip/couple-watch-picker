@@ -107,7 +107,7 @@ export function SearchModal({ open, onClose, onAdded }: Props) {
                 key={result.id}
                 className="flex items-center gap-3 px-4 py-3 hover:bg-white/4 transition-colors border-b border-white/4 last:border-0"
               >
-                <div className="shrink-0 w-14 h-20 rounded-[8px] overflow-hidden bg-zinc-800">
+                <div className="shrink-0 w-14 h-20 rounded-lg overflow-hidden bg-zinc-800">
                   {result.poster_path ? (
                     <Image
                       src={`${POSTER_BASE}${result.poster_path}`}
@@ -131,7 +131,7 @@ export function SearchModal({ open, onClose, onAdded }: Props) {
                 <button
                   onClick={() => addTitle(result)}
                   disabled={isAdding}
-                  className="shrink-0 rounded-[50px] border a-border-40 px-4 py-2 text-xs font-medium a-text transition-all hover:a-bg-10 active:scale-95 disabled:opacity-50 cursor-pointer"
+                  className="shrink-0 rounded-full border a-border-40 px-4 py-2 text-xs font-medium a-text transition-all hover:a-bg-10 active:scale-95 disabled:opacity-50 cursor-pointer"
                 >
                   {isAdding ? "Adding…" : "Add"}
                 </button>

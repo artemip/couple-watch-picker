@@ -67,14 +67,14 @@ export function HistoryClient({ initialEntries, titles, dbError }: Props) {
         </div>
         <button
           onClick={() => setLogOpen(true)}
-          className="flex items-center gap-2 rounded-[50px] a-bg px-5 py-2.5 text-[13px] font-semibold text-black transition-all hover:opacity-90 active:scale-95 cursor-pointer"
+          className="flex items-center gap-2 rounded-full a-bg px-5 py-2.5 text-[13px] font-semibold text-black transition-all hover:opacity-90 active:scale-95 cursor-pointer"
         >
           <span>+</span> Log watch
         </button>
       </div>
 
       {dbError && (
-        <div className="rounded-xl border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400 mb-4">
+        <div className="rounded-lg border border-red-500/20 bg-red-500/10 p-4 text-sm text-red-400 mb-4">
           Database not connected — set up your env vars in <code>.env.local</code> and run{" "}
           <code>npx prisma migrate dev</code>.
         </div>
@@ -132,11 +132,11 @@ function HistoryCard({
 
   return (
     <div
-      className="rounded-[16px] border border-white/8 bg-zinc-900 overflow-hidden cursor-pointer"
+      className="rounded-2xl border border-white/8 bg-zinc-900 overflow-hidden cursor-pointer"
       onClick={() => setExpanded(!expanded)}
     >
       <div className="flex items-center gap-3 p-3">
-        <div className="shrink-0 w-16 h-24 rounded-[8px] overflow-hidden bg-zinc-800">
+        <div className="shrink-0 w-16 h-24 rounded-lg overflow-hidden bg-zinc-800">
           {title.posterPath ? (
             <Image src={`${POSTER_BASE}${title.posterPath}`} alt={title.title} width={64} height={96} className="object-cover w-full h-full" />
           ) : (
@@ -256,7 +256,7 @@ function TasteCard({ colors }: { colors: { artem: string; alexa: string } }) {
 
   if (!data) {
     return (
-      <div className="mb-4 rounded-[20px] border border-white/8 bg-zinc-900/60 p-4 space-y-2">
+      <div className="mb-4 rounded-[24px] border border-white/8 bg-zinc-900/60 p-4 space-y-2">
         <div className="h-3 w-32 rounded bg-white/5 animate-pulse" />
         <div className="h-2 w-full rounded bg-white/5 animate-pulse" />
         <div className="h-2 w-5/6 rounded bg-white/5 animate-pulse" />
@@ -266,7 +266,7 @@ function TasteCard({ colors }: { colors: { artem: string; alexa: string } }) {
 
   if (!data.summary) {
     return (
-      <div className="mb-4 rounded-[20px] border border-white/8 bg-zinc-900/60 p-4">
+      <div className="mb-4 rounded-[24px] border border-white/8 bg-zinc-900/60 p-4">
         <p className="text-xs text-zinc-400">{data.message ?? "Add a few more ratings to unlock a taste summary."}</p>
       </div>
     );
@@ -274,7 +274,7 @@ function TasteCard({ colors }: { colors: { artem: string; alexa: string } }) {
 
   const s = data.summary;
   return (
-    <div className="mb-4 rounded-[20px] border border-white/8 bg-zinc-900/60 p-4 space-y-3">
+    <div className="mb-4 rounded-[24px] border border-white/8 bg-zinc-900/60 p-4 space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Your taste</h2>
         <span className="text-[10px] text-zinc-600">{data.ratedCount} rated</span>
@@ -376,9 +376,9 @@ function LogModal({
               placeholder="Search your library…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="w-full rounded-[50px] border border-white/8 bg-white/5 px-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 mb-2"
+              className="w-full rounded-full border border-white/8 bg-white/5 px-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 mb-2"
             />
-            <div className="max-h-40 overflow-y-auto rounded-xl border border-white/8 divide-y divide-white/4">
+            <div className="max-h-40 overflow-y-auto rounded-lg border border-white/8 divide-y divide-white/4">
               {filtered.slice(0, 20).map((t) => (
                 <button
                   key={t.id}
@@ -404,7 +404,7 @@ function LogModal({
                 <button
                   key={p}
                   onClick={() => setWatchedBy(p)}
-                  className={`flex-1 rounded-[50px] py-2.5 text-sm font-medium transition-all border cursor-pointer ${
+                  className={`flex-1 rounded-full py-2.5 text-sm font-medium transition-all border cursor-pointer ${
                     watchedBy === p
                       ? "a-bg-15 a-border-50 a-text"
                       : "border-white/8 bg-white/5 text-zinc-400 hover:text-zinc-300"
@@ -442,7 +442,7 @@ function LogModal({
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             rows={2}
-            className="w-full rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 resize-none"
+            className="w-full rounded-2xl border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50 resize-none"
           />
         </div>
 
@@ -450,7 +450,7 @@ function LogModal({
           <button
             onClick={save}
             disabled={!titleId || saving}
-            className="w-full rounded-[50px] a-bg py-3 text-sm font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+            className="w-full rounded-full a-bg py-3 text-sm font-semibold text-black transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             {saving ? "Saving…" : "Save"}
           </button>
@@ -492,7 +492,7 @@ function RatingSection({
           <button
             key={value}
             onClick={() => onScore(score === value ? null : value)}
-            className="flex-1 rounded-xl py-2 text-sm border transition-all border-white/8 bg-white/5 text-zinc-400 hover:text-zinc-300"
+            className="flex-1 rounded-lg py-2 text-sm border transition-all border-white/8 bg-white/5 text-zinc-400 hover:text-zinc-300"
             style={score === value ? {
               color,
               backgroundColor: `${color}26`,

@@ -203,7 +203,7 @@ export function TogetherSession({ code }: { code: string }) {
             value={prefs.veto}
             maxLength={200}
             onChange={(e) => setPrefs((p) => ({ ...p, veto: e.target.value }))}
-            className="w-full rounded-[50px] border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50"
+            className="w-full rounded-full border border-white/8 bg-white/5 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:a-border-50"
           />
           {error && <p className="text-sm text-red-400" role="status">{error}</p>}
           <button
